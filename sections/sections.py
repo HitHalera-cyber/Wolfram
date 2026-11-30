@@ -154,9 +154,44 @@ def make_sections(points, max_step, throat_step, t0, p0, gamma, gas_constant, *,
     return rows
 
 
+def gas_from_config(gas):
+    source = gas.get("source", "manual")
+    pressure = gas["p0_pa"]
+    if source == "manual":
+        return gas["t0_k"], pressure, gas["gamma"], gas["gas_constant_j_kg_k"]
+    if source != "rocketcea":
+        raise ValueError('gas.source должен быть "rocketcea" или "manual".')
+
+    mixture_ratio = gas["mixture_ratio"]
+    if any(not math.isfinite(value) or value <= 0 for value in (pressure, mixture_ratio)):
+        raise ValueError("Для RocketCEA нужны положительные давление и отношение O/F.")
+    try:
+        from rocketcea.cea_obj_w_units import CEA_Obj
+    except ImportError as error:
+        raise ValueError(
+            "RocketCEA не загрузился. Установи его в интерпретатор IDE "
+            "командой python -m pip install -r sections/requirements.txt. "
+            f"Подробности: {error}"
+        ) from error
+
+    cea = CEA_Obj(
+        oxName=gas["oxidizer"], fuelName=gas["fuel"],
+        pressure_units="Pa", temperature_units="K",
+    )
+    _, _, temperature, molar_mass, gamma = cea.get_IvacCstrTc_ChmMwGam(
+        Pc=pressure, MR=mixture_ratio,
+    )
+    if not math.isfinite(molar_mass) or molar_mass <= 0:
+        raise ValueError("RocketCEA не вернул положительную молярную массу продуктов сгорания.")
+    gas_constant = 8314.46261815324 / molar_mass  # RocketCEA returns kg/kmol.
+    return temperature, pressure, gamma, gas_constant
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, help="Файл настроек TOML")
+    parser.add_argument(
+        "--config", type=Path, help="Файл настроек TOML. По умолчанию variant.toml рядом со скриптом."
+    )
     parser.add_argument("profile", type=Path, nargs="?")
     parser.add_argument("output", type=Path, nargs="?")
     parser.add_argument("--t0", type=float, help="Температура торможения, К")
@@ -166,6 +201,8 @@ def main():
     parser.add_argument("--step", type=float, help="Максимальный шаг сетки, м")
     parser.add_argument("--throat-step", type=float, help="Шаг рядом с горлом, м")
     args = parser.parse_args()
+    if all(value is None for value in vars(args).values()):
+        args.config = Path(__file__).resolve().with_name("variant.toml")
     try:
         mesh = None
         if args.config is not None:
@@ -176,11 +213,6 @@ def main():
             base = args.config.parent
             args.profile = base / config["files"]["profile"]
             args.output = base / config["files"]["output"]
-            gas = config["gas"]
-            args.t0 = gas["t0_k"]
-            args.p0 = gas["p0_pa"]
-            args.gamma = gas["gamma"]
-            args.gas_constant = gas["gas_constant_j_kg_k"]
             grid = config["mesh"]
             count, fraction, refinement = (
                 grid["sections"], grid["throat_half_width_fraction"], grid["throat_refinement"]
@@ -190,6 +222,7 @@ def main():
             if not 0 <= fraction <= 1 or not math.isfinite(refinement) or refinement < 1:
                 raise ValueError("Доля длины должна быть от 0 до 1, коэффициент сгущения от 1.")
             mesh = (count, fraction, refinement)
+            args.t0, args.p0, args.gamma, args.gas_constant = gas_from_config(config["gas"])
         else:
             if args.profile is None or args.output is None:
                 raise ValueError("Укажи --config или два пути и параметры газа.")
@@ -217,6 +250,7 @@ def main():
             writer.writerows(rows)
     except (OSError, KeyError, TypeError, ValueError) as error:
         parser.error(str(error))
+    print(f"Ядро потока: T₀={args.t0:.2f} К, k={args.gamma:.4f}, R={args.gas_constant:.2f} Дж/(кг·К)")
     print(f"Записано сечений: {len(rows)}")
 
 

@@ -4,11 +4,14 @@ profile = "profile_demo.csv"
 output = "sections_variant.csv"
 
 [gas]
-# Демонстрационные данные ядра потока.
-t0_k = 3000.0
+# Демонстрационный режим. RocketCEA вычисляет T₀, k и R.
+source = "rocketcea"
+oxidizer = "LOX"
+fuel = "Kerosene"
 p0_pa = 5000000.0
-gamma = 1.2
-gas_constant_j_kg_k = 350.0
+# Массовое отношение окислителя к горючему O/F. Для своего режима
+# укажи значение Km из расчёта первой части или из задания.
+mixture_ratio = 2.8
 
 [mesh]
 # Число сечений вместе с головкой и срезом.
