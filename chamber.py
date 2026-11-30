@@ -8,6 +8,7 @@ from scipy.interpolate import CubicHermiteSpline
 from scipy.optimize import minimize_scalar
 
 from Soplo_Table import find_nozzle_params
+from sections.cea_support import create_cea
 
 
 @dataclass(frozen=True)
@@ -118,14 +119,6 @@ def build_contour(throat_radius, exit_radius, exit_length, beta_m, beta_a, geome
 
 
 def calculate_chamber(operating, geometry):
-    try:
-        from rocketcea.cea_obj_w_units import CEA_Obj
-    except ImportError as error:
-        raise ValueError(
-            "RocketCEA не загрузился. Установи зависимости: "
-            "python -m pip install -r sections/requirements.txt."
-        ) from error
-
     pressure = operating["chamber_pressure_pa"]
     exit_pressure = operating["exit_pressure_pa"]
     thrust = operating["vacuum_thrust_n"]
@@ -135,10 +128,16 @@ def calculate_chamber(operating, geometry):
     ):
         raise ValueError("Проверь давления, тягу и диапазон массового отношения O/F.")
 
-    cea = CEA_Obj(
-        oxName=operating["oxidizer"], fuelName=operating["fuel"],
-        pressure_units="Pa", temperature_units="K", isp_units="m/s", cstar_units="m/s",
-    )
+    try:
+        cea = create_cea(
+            oxName=operating["oxidizer"], fuelName=operating["fuel"],
+            pressure_units="Pa", temperature_units="K", isp_units="m/s", cstar_units="m/s",
+        )
+    except ImportError as error:
+        raise ValueError(
+            "RocketCEA не загрузился. Установи зависимости: "
+            "python -m pip install -r sections/requirements.txt."
+        ) from error
 
     def expansion_ratio(ratio):
         return cea.get_eps_at_PcOvPe(Pc=pressure, MR=ratio, PcOvPe=pressure / exit_pressure)

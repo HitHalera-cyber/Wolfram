@@ -7,6 +7,11 @@ import tomllib
 from bisect import bisect_left, bisect_right
 from pathlib import Path
 
+if __package__:
+    from .cea_support import create_cea
+else:
+    from cea_support import create_cea
+
 
 def load_profile(path):
     with path.open(encoding="utf-8-sig", newline="") as stream:
@@ -166,7 +171,10 @@ def gas_from_config(gas):
     if any(not math.isfinite(value) or value <= 0 for value in (pressure, mixture_ratio)):
         raise ValueError("Для RocketCEA нужны положительные давление и отношение O/F.")
     try:
-        from rocketcea.cea_obj_w_units import CEA_Obj
+        cea = create_cea(
+            oxName=gas["oxidizer"], fuelName=gas["fuel"],
+            pressure_units="Pa", temperature_units="K",
+        )
     except ImportError as error:
         raise ValueError(
             "RocketCEA не загрузился. Установи его в интерпретатор IDE "
@@ -174,10 +182,6 @@ def gas_from_config(gas):
             f"Подробности: {error}"
         ) from error
 
-    cea = CEA_Obj(
-        oxName=gas["oxidizer"], fuelName=gas["fuel"],
-        pressure_units="Pa", temperature_units="K",
-    )
     _, _, temperature, molar_mass, gamma = cea.get_IvacCstrTc_ChmMwGam(
         Pc=pressure, MR=mixture_ratio,
     )
