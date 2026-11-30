@@ -1,0 +1,179 @@
+"""Calculate the chamber state and generate its axial contour."""
+
+import math
+from dataclasses import dataclass
+
+from scipy.integrate import quad
+from scipy.interpolate import CubicHermiteSpline
+from scipy.optimize import minimize_scalar
+
+from Soplo_Table import find_nozzle_params
+
+
+@dataclass(frozen=True)
+class ChamberResult:
+    mixture_ratio: float
+    excess_oxidizer: float
+    exhaust_velocity_m_s: float
+    mass_flow_kg_s: float
+    temperature_k: float
+    pressure_pa: float
+    gamma: float
+    gas_constant: float
+    contour: list[tuple[float, float, str]]
+
+
+def build_contour(throat_radius, exit_radius, exit_length, beta_m, beta_a, geometry):
+    chamber_radius = throat_radius * math.sqrt(geometry["chamber_area_ratio"])
+    upstream_round = chamber_radius * geometry["chamber_rounding_ratio"]
+    throat_round = throat_radius * geometry["throat_rounding_ratio"]
+    characteristic_length = geometry["characteristic_length_m"]
+    if not (chamber_radius > throat_radius and min(
+        upstream_round, throat_round, characteristic_length
+    ) > 0):
+        raise ValueError("Проверь отношение площадей камеры, радиусы и приведённую длину.")
+
+    radial_drop = chamber_radius - throat_radius
+    total_round = upstream_round + throat_round
+    if geometry["conical_contraction"]:
+        degrees = geometry["contraction_angle_deg"]
+        angle = math.radians(degrees)
+        if not 50 <= degrees <= 80:
+            raise ValueError("Угол сужения должен быть в пределах 50–80°.")
+        cone_drop = radial_drop - (1 - math.cos(angle)) * total_round
+        if cone_drop < 0:
+            raise ValueError("Коническая вставка имеет отрицательную длину. Проверь геометрию в variant.toml.")
+        cone_length = cone_drop / math.tan(angle)
+    else:
+        cosine = 1 - radial_drop / total_round
+        if not -1 <= cosine <= 1:
+            raise ValueError("Заданные дуги сужения не стыкуются.")
+        angle = math.acos(cosine)
+        if not 50 <= math.degrees(angle) <= 80:
+            raise ValueError("Угол стыка дуг должен быть в пределах 50–80°.")
+        cone_length = 0.0
+
+    first_end = upstream_round * math.sin(angle)
+    cone_end = first_end + cone_length
+    throat_x_local = cone_end + throat_round * math.sin(angle)
+    first_end_radius = chamber_radius - upstream_round * (1 - math.cos(angle))
+
+    def chamber_arc(x):
+        return chamber_radius - x**2 / (upstream_round + math.sqrt(upstream_round**2 - x**2))
+
+    def cone(x):
+        return first_end_radius - (x - first_end) * math.tan(angle)
+
+    def throat_arc(x):
+        return throat_radius + x**2 / (throat_round + math.sqrt(throat_round**2 - x**2))
+
+    def contraction_arc(x):
+        return throat_arc(x - throat_x_local)
+
+    contraction = [(0.0, first_end, chamber_arc, "начало сужения")]
+    if cone_length > 0:
+        contraction.append((first_end, cone_end, cone, "начало конической вставки"))
+    contraction.append((cone_end, throat_x_local, contraction_arc, "начало дуги горла"))
+    contraction_volume = sum(
+        quad(lambda x: math.pi * radius(x)**2, a, b)[0]
+        for a, b, radius, _ in contraction
+    )
+    chamber_length = (
+        characteristic_length * math.pi * throat_radius**2 - contraction_volume
+    ) / (math.pi * chamber_radius**2)
+    if chamber_length <= 0:
+        raise ValueError("При заданной приведённой длине цилиндрическая часть не помещается.")
+
+    # Continue the throat arc to the table's initial expansion angle.
+    # Interpret the table length as the total distance from throat to exit.
+    x_m = throat_round * math.sin(beta_m)
+    if not 0 < x_m < exit_length:
+        raise ValueError("Табличная длина сопла несовместима с дугой горловины.")
+    radius_m = throat_arc(x_m)
+    if radius_m >= exit_radius:
+        raise ValueError("Точка M должна иметь радиус меньше радиуса среза.")
+    tail = CubicHermiteSpline(
+        [x_m, exit_length], [radius_m, exit_radius], [math.tan(beta_m), math.tan(beta_a)]
+    )
+    curvature_extrema = tail.derivative(2).roots(extrapolate=False)
+    if any(tail.derivative()(x) < -1e-10 for x in (x_m, *curvature_extrema, exit_length)):
+        raise ValueError("При заданной геометрии закритический профиль перестаёт расширяться.")
+
+    points = [(0.0, chamber_radius, "головка")]
+    for a, b, radius, label in contraction:
+        for i in range(32):
+            x = a + (b - a) * i / 32
+            points.append((chamber_length + x, radius(x), label if i == 0 else ""))
+
+    throat_x = chamber_length + throat_x_local
+    for a, b, radius, label in (
+        (0.0, x_m, throat_arc, "критическое сечение"),
+        (x_m, exit_length, tail, "точка M"),
+    ):
+        for i in range(64):
+            x = a + (b - a) * i / 64
+            points.append((throat_x + x, float(radius(x)), label if i == 0 else ""))
+    points.append((throat_x + exit_length, exit_radius, "срез"))
+    return points
+
+
+def calculate_chamber(operating, geometry):
+    try:
+        from rocketcea.cea_obj_w_units import CEA_Obj
+    except ImportError as error:
+        raise ValueError(
+            "RocketCEA не загрузился. Установи зависимости: "
+            "python -m pip install -r sections/requirements.txt."
+        ) from error
+
+    pressure = operating["chamber_pressure_pa"]
+    exit_pressure = operating["exit_pressure_pa"]
+    thrust = operating["vacuum_thrust_n"]
+    lower, upper = operating["mixture_ratio_bounds"]
+    if not all(math.isfinite(value) for value in (pressure, exit_pressure, thrust, lower, upper)) or not (
+        pressure > exit_pressure > 0 and thrust > 0 and upper > lower > 0
+    ):
+        raise ValueError("Проверь давления, тягу и диапазон массового отношения O/F.")
+
+    cea = CEA_Obj(
+        oxName=operating["oxidizer"], fuelName=operating["fuel"],
+        pressure_units="Pa", temperature_units="K", isp_units="m/s", cstar_units="m/s",
+    )
+
+    def expansion_ratio(ratio):
+        return cea.get_eps_at_PcOvPe(Pc=pressure, MR=ratio, PcOvPe=pressure / exit_pressure)
+
+    def negative_impulse(ratio):
+        return -cea.get_Isp(Pc=pressure, MR=ratio, eps=expansion_ratio(ratio))
+
+    optimum = minimize_scalar(
+        negative_impulse, bounds=(lower, upper), method="bounded", options={"xatol": 1e-4}
+    )
+    if not optimum.success:
+        raise ValueError("Не удалось подобрать соотношение компонентов в заданном диапазоне.")
+    ratio = float(optimum.x)
+    eps = expansion_ratio(ratio)
+    velocity, cstar, temperature, molar_mass, gamma = cea.get_IvacCstrTc_ChmMwGam(
+        Pc=pressure, MR=ratio, eps=eps
+    )
+    if not (eps > 1 and gamma > 1 and all(
+        math.isfinite(value) and value > 0 for value in (velocity, cstar, temperature, molar_mass)
+    )):
+        raise ValueError("RocketCEA вернул некорректные термодинамические параметры.")
+    equivalence_ratio = cea.get_eqratio(Pc=pressure, MR=ratio, eps=eps)[1]
+    if not math.isfinite(equivalence_ratio) or equivalence_ratio <= 0:
+        raise ValueError("RocketCEA вернул некорректный коэффициент состава смеси.")
+    mass_flow = thrust / velocity
+    throat_radius = math.sqrt(mass_flow * cstar / (pressure * math.pi))
+    diameter_ratio = math.sqrt(eps)
+    _, exit_gamma = cea.get_exit_MolWt_gamma(Pc=pressure, MR=ratio, eps=eps)
+    beta_a_deg = geometry["exit_angle_deg"]
+    beta_m, relative_exit_length = find_nozzle_params(exit_gamma, diameter_ratio, 2 * beta_a_deg)
+    contour = build_contour(
+        throat_radius, throat_radius * diameter_ratio, relative_exit_length * throat_radius,
+        beta_m, math.radians(beta_a_deg), geometry,
+    )
+    return ChamberResult(
+        ratio, 1 / equivalence_ratio, velocity, mass_flow, temperature, pressure, gamma,
+        8314.46261815324 / molar_mass, contour,
+    )

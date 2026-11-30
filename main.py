@@ -1,0 +1,52 @@
+"""Calculate the chamber and gas properties along its contour in one run."""
+
+import argparse
+import tomllib
+from pathlib import Path
+
+from Soplo_Table import DATA_DIR, TABLE_FILENAME
+from sections.sections import make_sections, mesh_from_config, write_sections
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--config", type=Path, default=Path(__file__).resolve().with_name("variant.toml"),
+        help="Файл настроек. По умолчанию variant.toml рядом с main.py.",
+    )
+    args = parser.parse_args()
+    try:
+        with args.config.open("rb") as stream:
+            config = tomllib.load(stream)
+        output = args.config.parent / config["files"]["output"]
+        inputs = {args.config.resolve(), (DATA_DIR / TABLE_FILENAME).resolve()}
+        if output.suffix.lower() != ".csv" or output.resolve() in inputs:
+            raise ValueError("Для таблицы сечений укажи отдельный выходной файл .csv.")
+        mesh = mesh_from_config(config["mesh"])
+        try:
+            from chamber import calculate_chamber
+        except ImportError as error:
+            raise ValueError(f"Установи зависимости: python -m pip install -r sections/requirements.txt. {error}") from error
+        chamber = calculate_chamber(config["operating"], config["geometry"])
+        rows = make_sections(
+            chamber.contour, None, None, chamber.temperature_k, chamber.pressure_pa,
+            chamber.gamma, chamber.gas_constant, mesh=mesh,
+        )
+        write_sections(output, rows)
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        parser.error(str(error))
+
+    throat = min(rows, key=lambda row: row["D_m"])
+    print(f"Массовое отношение O/F: {chamber.mixture_ratio:.4f}")
+    print(f"Коэффициент избытка окислителя: {chamber.excess_oxidizer:.4f}")
+    print(f"Пустотный удельный импульс: {chamber.exhaust_velocity_m_s:.2f} м/с")
+    print(f"Номинальный расход: {chamber.mass_flow_kg_s:.2f} кг/с")
+    print(f"Ядро потока: T₀={chamber.temperature_k:.2f} К, k={chamber.gamma:.4f}, "
+          f"R={chamber.gas_constant:.2f} Дж/(кг·К)")
+    print(f"Диаметры горла и среза: {throat['D_m']:.4f} м и {rows[-1]['D_m']:.4f} м")
+    print(f"Записано сечений: {len(rows)}")
+    print(f"Таблица: {output.resolve()}")
+
+
+if __name__ == "__main__":
+    main()

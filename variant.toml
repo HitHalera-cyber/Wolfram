@@ -1,0 +1,26 @@
+[operating]
+oxidizer = "LOX"
+fuel = "Kerosene"
+vacuum_thrust_n = 950000.0
+chamber_pressure_pa = 9000000.0
+exit_pressure_pa = 31000.0
+mixture_ratio_bounds = [0.5, 5.0]
+
+[geometry]
+# При исходных 2.5 радиусы и угол дают отрицательную длину вставки.
+chamber_area_ratio = 3.5
+characteristic_length_m = 1.5
+chamber_rounding_ratio = 0.8
+throat_rounding_ratio = 0.8
+conical_contraction = true
+contraction_angle_deg = 50.0
+exit_angle_deg = 9.5
+
+[mesh]
+sections = 60
+throat_half_width_fraction = 0.10
+throat_refinement = 3.0
+
+[files]
+# Путь отсчитывается от папки этого конфига.
+output = "sections_variant.csv"

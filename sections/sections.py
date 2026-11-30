@@ -187,6 +187,24 @@ def gas_from_config(gas):
     return temperature, pressure, gamma, gas_constant
 
 
+def mesh_from_config(grid):
+    count = grid["sections"]
+    fraction = grid["throat_half_width_fraction"]
+    refinement = grid["throat_refinement"]
+    if type(count) is not int or count < 3:
+        raise ValueError("mesh.sections должно быть целым числом не меньше 3.")
+    if not 0 <= fraction <= 1 or not math.isfinite(refinement) or refinement < 1:
+        raise ValueError("Доля длины должна быть от 0 до 1, коэффициент сгущения от 1.")
+    return count, fraction, refinement
+
+
+def write_sections(output, rows):
+    with output.open("w", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=rows[0].keys())
+        writer.writeheader()
+        writer.writerows(rows)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -213,15 +231,7 @@ def main():
             base = args.config.parent
             args.profile = base / config["files"]["profile"]
             args.output = base / config["files"]["output"]
-            grid = config["mesh"]
-            count, fraction, refinement = (
-                grid["sections"], grid["throat_half_width_fraction"], grid["throat_refinement"]
-            )
-            if type(count) is not int or count < 3:
-                raise ValueError("mesh.sections должно быть целым числом не меньше 3.")
-            if not 0 <= fraction <= 1 or not math.isfinite(refinement) or refinement < 1:
-                raise ValueError("Доля длины должна быть от 0 до 1, коэффициент сгущения от 1.")
-            mesh = (count, fraction, refinement)
+            mesh = mesh_from_config(config["mesh"])
             args.t0, args.p0, args.gamma, args.gas_constant = gas_from_config(config["gas"])
         else:
             if args.profile is None or args.output is None:
@@ -244,10 +254,7 @@ def main():
             points, args.step, args.throat_step, args.t0, args.p0, args.gamma, args.gas_constant,
             mesh=mesh,
         )
-        with args.output.open("w", encoding="utf-8-sig", newline="") as stream:
-            writer = csv.DictWriter(stream, fieldnames=rows[0].keys())
-            writer.writeheader()
-            writer.writerows(rows)
+        write_sections(args.output, rows)
     except (OSError, KeyError, TypeError, ValueError) as error:
         parser.error(str(error))
     print(f"Ядро потока: T₀={args.t0:.2f} К, k={args.gamma:.4f}, R={args.gas_constant:.2f} Дж/(кг·К)")
