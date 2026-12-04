@@ -145,12 +145,25 @@ def calculate_chamber(operating, geometry):
     def negative_impulse(ratio):
         return -cea.get_Isp(Pc=pressure, MR=ratio, eps=expansion_ratio(ratio))
 
-    optimum = minimize_scalar(
-        negative_impulse, bounds=(lower, upper), method="bounded", options={"xatol": 1e-4}
-    )
-    if not optimum.success:
-        raise ValueError("Не удалось подобрать соотношение компонентов в заданном диапазоне.")
-    ratio = float(optimum.x)
+    core = operating.get("core")
+    if core is None:
+        optimum = minimize_scalar(
+            negative_impulse, bounds=(lower, upper), method="bounded", options={"xatol": 1e-4}
+        )
+        if not optimum.success:
+            raise ValueError("Не удалось подобрать соотношение компонентов в заданном диапазоне.")
+        ratio = float(optimum.x)
+    else:
+        ratio, stoichiometric, excess, given_temperature, given_gamma, given_flow = (
+            core[key] for key in ("mixture_ratio", "stoichiometric_ratio", "excess_oxidizer",
+                                  "temperature_k", "gamma", "mass_flow_kg_s")
+        )
+        if not all(math.isfinite(value) and value > 0 for value in (
+            ratio, stoichiometric, excess, given_temperature, given_gamma, given_flow,
+        )) or given_gamma <= 1:
+            raise ValueError("Проверь положительные исходные данные ядра и k > 1.")
+        if not math.isclose(ratio / stoichiometric, excess, rel_tol=0.01):
+            raise ValueError("В operating.core должно выполняться α = Km / Km_стех.")
     eps = expansion_ratio(ratio)
     velocity, cstar, temperature, molar_mass, gamma = cea.get_IvacCstrTc_ChmMwGam(
         Pc=pressure, MR=ratio, eps=eps
@@ -159,10 +172,14 @@ def calculate_chamber(operating, geometry):
         math.isfinite(value) and value > 0 for value in (velocity, cstar, temperature, molar_mass)
     )):
         raise ValueError("RocketCEA вернул некорректные термодинамические параметры.")
-    equivalence_ratio = cea.get_eqratio(Pc=pressure, MR=ratio, eps=eps)[1]
-    if not math.isfinite(equivalence_ratio) or equivalence_ratio <= 0:
-        raise ValueError("RocketCEA вернул некорректный коэффициент состава смеси.")
-    mass_flow = thrust / velocity
+    if core is None:
+        equivalence_ratio = cea.get_eqratio(Pc=pressure, MR=ratio, eps=eps)[1]
+        if not math.isfinite(equivalence_ratio) or equivalence_ratio <= 0:
+            raise ValueError("RocketCEA вернул некорректный коэффициент состава смеси.")
+        excess = 1 / equivalence_ratio
+        mass_flow = thrust / velocity
+    else:
+        temperature, gamma, mass_flow = given_temperature, given_gamma, given_flow
     throat_radius = math.sqrt(mass_flow * cstar / (pressure * math.pi))
     diameter_ratio = math.sqrt(eps)
     _, exit_gamma = cea.get_exit_MolWt_gamma(Pc=pressure, MR=ratio, eps=eps)
@@ -173,6 +190,6 @@ def calculate_chamber(operating, geometry):
         beta_m, math.radians(beta_a_deg), geometry,
     )
     return ChamberResult(
-        ratio, 1 / equivalence_ratio, velocity, mass_flow, temperature, pressure, gamma,
+        ratio, excess, velocity, mass_flow, temperature, pressure, gamma,
         8314.46261815324 / molar_mass, contour,
     )

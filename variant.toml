@@ -1,10 +1,21 @@
 [operating]
+engine_type = "ЖРД"
+stage = "Пробный вариант"
 oxidizer = "LOX"
 fuel = "Kerosene"
 vacuum_thrust_n = 950000.0
 chamber_pressure_pa = 9000000.0
 exit_pressure_pa = 31000.0
 mixture_ratio_bounds = [0.5, 5.0]
+
+[operating.core]
+# Директивные данные табл. 5.1. При наличии этого блока они задают расчёт ядра.
+temperature_k = 3740.0
+mixture_ratio = 2.86
+stoichiometric_ratio = 3.40
+excess_oxidizer = 0.8412
+mass_flow_kg_s = 273.2
+gamma = 1.2
 
 [geometry]
 # При исходных 2.5 радиусы и угол дают отрицательную длину вставки.
@@ -64,7 +75,26 @@ rib_conductivity_w_m_k = 300.0
 roughness_mm = 0.005
 
 [cooling.thermal]
-# Пробная конвекция для проверки теплового баланса. Лучистый поток пока не входит.
-gas_convection_w_m2_k = 1200.0
-gas_recovery_factor = 0.9
 wall_conductivity_w_m_k = 300.0
+
+[cooling.near_wall_layer]
+# Пробные значения строк табл. 5.1 для начального пристеночного слоя.
+mixture_ratio = 1.40
+excess_oxidizer = 0.4118
+temperature_k = 2300.0
+cp_gas_j_kg_k = 2600.0
+cp_at_wall_j_kg_k = 2200.0
+gas_constant_j_kg_k = 370.0
+viscosity_pa_s = 0.000075
+# Дополнительно к табл. 5.1 для формулы (4.4).
+prandtl = 0.72
+nonisobaric_factor = 1.0
+# Для k = 1.2 действует формула B на стр. 28.
+# Для другого k можно задать пробное B по рис. 4.4, например через b_coefficient.
+
+[cooling.limits]
+# Пробные ограничения табл. 5.1.
+coolant_max_k = 520.0
+wall_gas_max_k = 850.0
+wall_coolant_max_k = 750.0
+pressure_loss_max_percent = 25.0

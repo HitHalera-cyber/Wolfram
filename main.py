@@ -1,6 +1,7 @@
 """Calculate the chamber and gas properties along its contour in one run."""
 
 import argparse
+import math
 import tomllib
 from pathlib import Path
 
@@ -38,6 +39,8 @@ def main():
         inlet = cooling.get("inlet") if cooling is not None else None
         coolant_properties = cooling.get("flow") if cooling is not None else None
         thermal = cooling.get("thermal") if cooling is not None else None
+        layer = cooling.get("near_wall_layer") if cooling is not None else None
+        limits = cooling.get("limits") if cooling is not None else None
         if coolant_properties is not None and inlet is None:
             raise ValueError("Для расчёта течения задай условия в cooling.inlet.")
         if thermal is not None and coolant_properties is None:
@@ -61,10 +64,33 @@ def main():
                 rows, ribs, coolant_properties, config["operating"]["fuel"], fuel_flow
             )
         if thermal is not None:
-            coolant_inlet_temperature, coolant_outlet_temperature, heat = add_thermal_balance(
-                rows, thermal, coolant_flow, coolant_properties["specific_heat_j_kg_k"],
-                chamber.temperature_k,
+            heat_capacity = coolant_properties["specific_heat_j_kg_k"]
+            if layer is not None:
+                from sections.near_wall import add_layer_balance
+
+                coolant_inlet_temperature, coolant_outlet_temperature, heat = add_layer_balance(
+                    rows, thermal, layer, chamber, coolant_flow, heat_capacity,
+                )
+            else:
+                coolant_inlet_temperature, coolant_outlet_temperature, heat = add_thermal_balance(
+                    rows, thermal, coolant_flow, heat_capacity, chamber.temperature_k,
+                )
+        checks = []
+        if limits is not None:
+            if thermal is None:
+                raise ValueError("Для проверки ограничений задай охлаждение и тепловой баланс.")
+            check_values = (
+                ("Температура охладителя", max(row["coolant_T_K"] for row in rows), "coolant_max_k", "К"),
+                ("Температура стенки со стороны газа", max(row["wall_gas_side_T_K"] for row in rows), "wall_gas_max_k", "К"),
+                ("Температура стенки со стороны охладителя", max(row["wall_coolant_side_T_K"] for row in rows), "wall_coolant_max_k", "К"),
+                ("Потери давления", 100 * coolant_loss / chamber.pressure_pa, "pressure_loss_max_percent", "%"),
             )
+            for label, value, key, units in check_values:
+                limit = limits[key]
+                if not math.isfinite(limit) or limit <= 0:
+                    raise ValueError(f"В cooling.limits.{key} нужен положительный предел.")
+                if value > limit:
+                    checks.append(f"{label}: {value:.2f} {units}, выше предела {limit:g} {units}.")
         write_sections(output, rows)
     except (OSError, KeyError, TypeError, ValueError) as error:
         parser.error(str(error))
@@ -93,6 +119,8 @@ def main():
     if thermal is not None:
         print(f"Пробный конвективный подогрев охладителя: {coolant_inlet_temperature:.2f} → "
               f"{coolant_outlet_temperature:.2f} К, тепловая мощность {heat / 1e6:.3f} МВт")
+    for check in checks:
+        print(check)
     print(f"Таблица: {output.resolve()}")
 
 
