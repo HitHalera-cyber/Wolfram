@@ -1,8 +1,29 @@
 """Convection from the prescribed near-wall gas layer, equations (4.3)–(4.4)."""
 
 import math
+from pathlib import Path
 
+import numpy as np
+from scipy.interpolate import RegularGridInterpolator
 from scipy.optimize import brentq
+
+
+def load_b_curve(gamma):
+    gamma_values = [1.10, 1.15, 1.20, 1.25]
+    if not gamma_values[0] <= gamma <= gamma_values[-1]:
+        raise ValueError("Рис. 4.4 охватывает k от 1,10 до 1,25. Вне диапазона задай b_coefficient.")
+    path = Path(__file__).with_name("figure_4_4_b.csv")
+    samples = np.loadtxt(path, delimiter=",", skiprows=1)
+    interpolator = RegularGridInterpolator(
+        (samples[:, 0], gamma_values), samples[:, 1:] * 1e-3,
+    )
+
+    def coefficient(relative_temperature):
+        if not 0 <= relative_temperature <= 1:
+            raise ValueError("Относительная температура стенки вне диапазона рис. 4.4 (0–1).")
+        return interpolator((relative_temperature, gamma)).item()
+
+    return coefficient
 
 
 def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity):
@@ -19,8 +40,7 @@ def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity):
     constant_b = layer.get("b_coefficient")
     if constant_b is not None and (not math.isfinite(constant_b) or constant_b <= 0):
         raise ValueError("b_coefficient должен быть положительным.")
-    if constant_b is None and not math.isclose(chamber.gamma, 1.2):
-        raise ValueError("Для k, отличного от 1,2, задай b_coefficient по рис. 4.4.")
+    b_curve = load_b_curve(chamber.gamma) if constant_b is None else None
 
     diameter_throat = min(row["D_m"] for row in rows)
     cp_mean = (cp_gas + cp_wall) / 2
@@ -29,14 +49,12 @@ def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity):
 
     def evaluate(row, wall_temperature):
         relative_wall_temperature = wall_temperature / temperature
-        b = constant_b if constant_b is not None else (
-            8.3605 + 0.46072 * relative_wall_temperature + 0.3452 * relative_wall_temperature**2
-        ) * 1e-3
+        b = b_curve(relative_wall_temperature) if b_curve is not None else constant_b
         s = s_factor * (temperature - wall_temperature) / (
             (1 + relative_wall_temperature)**0.595 * (3 + relative_wall_temperature)**0.15
         )
         q = b * (1 - row["beta"]**2) / row["D_over_D_throat"]**1.82 * q_factor * s
-        return s, q
+        return b, s, q
 
     flow = rows if rows[0]["coolant_flow_order"] == 1 else rows[::-1]
     capacity_rate = mass_flow * heat_capacity
@@ -57,14 +75,14 @@ def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity):
 
         # Substitute the trapezoidal coolant energy balance into the wall heat balance.
         def residual(wall_temperature):
-            _, flux = evaluate(row, wall_temperature)
+            _, _, flux = evaluate(row, wall_temperature)
             return wall_temperature - base_temperature - (resistance + factor) * flux
 
         if base_temperature <= 0:
             raise ValueError("Тепловой баланс вышел за пределы положительных температур.")
         low, high = sorted((base_temperature, temperature))
         wall = brentq(residual, low, high)
-        s, flux = evaluate(row, wall)
+        b, s, flux = evaluate(row, wall)
         rise = factor * (previous_flux + flux)
         if previous_row is not None:
             heat = capacity_rate * rise
@@ -72,7 +90,8 @@ def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity):
             total_heat += heat
         coolant_temperature += rise
         row.update(
-            near_wall_layer_T_K=temperature, convection_S=s, coolant_T_K=coolant_temperature,
+            near_wall_layer_T_K=temperature, convection_B=b, convection_S=s,
+            coolant_T_K=coolant_temperature,
             convective_heat_flux_W_m2=flux, wall_gas_side_T_K=wall,
             wall_coolant_side_T_K=coolant_temperature + flux / coolant_alpha,
             coolant_heat_to_next_W="",
