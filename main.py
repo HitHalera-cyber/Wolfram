@@ -5,7 +5,9 @@ import tomllib
 from pathlib import Path
 
 from Soplo_Table import DATA_DIR, TABLE_FILENAME
-from sections.cooling import RectangularRibs, add_cooling_geometry, section_boundaries
+from sections.cooling import (
+    RectangularRibs, add_coolant_inlet, add_cooling_geometry, section_boundaries,
+)
 from sections.sections import make_sections, mesh_from_config, write_sections
 
 
@@ -31,6 +33,7 @@ def main():
         chamber = calculate_chamber(config["operating"], config["geometry"])
         contour = chamber.contour
         cooling = config.get("cooling")
+        inlet = cooling.get("inlet") if cooling is not None else None
         if cooling is not None:
             boundaries = section_boundaries(contour, cooling["sections"])
             throat_diameter = 2 * min(radius for _, radius, _ in contour)
@@ -42,6 +45,8 @@ def main():
         )
         if cooling is not None:
             add_cooling_geometry(rows, ribs, boundaries)
+        if inlet is not None:
+            add_coolant_inlet(rows, inlet)
         write_sections(output, rows)
     except (OSError, KeyError, TypeError, ValueError) as error:
         parser.error(str(error))
@@ -57,6 +62,10 @@ def main():
     print(f"Записано сечений: {len(rows)}")
     if cooling is not None:
         print(f"Секций охлаждения: {len(boundaries)}; рёбер в горле: {throat['rib_count']}")
+    if inlet is not None:
+        direction = "к срезу" if inlet["at"] == "головка" else "к головке"
+        print(f"Подача охладителя: {inlet['at']} → {direction}; "
+              f"{inlet['temperature_k']:.2f} К, {inlet['pressure_pa'] / 1e6:.3f} МПа")
     print(f"Таблица: {output.resolve()}")
 
 

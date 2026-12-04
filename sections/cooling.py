@@ -99,3 +99,22 @@ def add_cooling_geometry(rows, ribs, boundaries):
     for row in rows:
         index = bisect_right(starts, row["x_m"]) - 1
         row.update(cooling_section=boundaries[index][1], **ribs.geometry_at(row["D_m"]))
+
+
+def add_coolant_inlet(rows, inlet):
+    location = inlet["at"]
+    temperature = inlet["temperature_k"]
+    pressure = inlet["pressure_pa"]
+    if location not in ("головка", "срез"):
+        raise ValueError('В cooling.inlet.at укажи "головка" или "срез".')
+    if not all(
+        type(value) in (float, int) and math.isfinite(value) and value > 0
+        for value in (temperature, pressure)
+    ):
+        raise ValueError("Температура и давление подачи должны быть положительными числами в К и Па.")
+
+    flow_rows = rows if location == "головка" else reversed(rows)
+    for order, row in enumerate(flow_rows, start=1):
+        row["coolant_flow_order"] = order
+        row["coolant_inlet_T_K"] = temperature if order == 1 else ""
+        row["coolant_inlet_p_Pa"] = pressure if order == 1 else ""

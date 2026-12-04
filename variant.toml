@@ -33,6 +33,12 @@ rib_thickness_mm = 1.0
 throat_min_pitch_mm = 2.5
 max_pitch_mm = 6.0
 
+[cooling.inlet]
+# Пробные условия подачи. "срез" — противоток, "головка" — прямоток.
+at = "срез"
+temperature_k = 293.15
+pressure_pa = 12000000.0
+
 # Предварительные границы. Уточняются после расчёта тепловых потоков.
 [[cooling.sections]]
 start_at = "головка"
