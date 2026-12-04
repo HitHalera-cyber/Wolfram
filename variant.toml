@@ -51,3 +51,14 @@ name = "Околокритическая зона"
 [[cooling.sections]]
 start_at = "точка M"
 name = "Закритическая зона"
+
+[cooling.flow]
+# Пробные постоянные свойства керосина и рёбер для первого расчёта.
+fuel = "Kerosene"
+fuel_flow_fraction = 1.0
+density_kg_m3 = 800.0
+viscosity_pa_s = 0.0016
+specific_heat_j_kg_k = 2000.0
+conductivity_w_m_k = 0.13
+rib_conductivity_w_m_k = 300.0
+roughness_mm = 0.005

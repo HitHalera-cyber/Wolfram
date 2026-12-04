@@ -5,6 +5,7 @@ import tomllib
 from pathlib import Path
 
 from Soplo_Table import DATA_DIR, TABLE_FILENAME
+from sections.coolant_flow import add_coolant_flow
 from sections.cooling import (
     RectangularRibs, add_coolant_inlet, add_cooling_geometry, section_boundaries,
 )
@@ -34,6 +35,9 @@ def main():
         contour = chamber.contour
         cooling = config.get("cooling")
         inlet = cooling.get("inlet") if cooling is not None else None
+        coolant_properties = cooling.get("flow") if cooling is not None else None
+        if coolant_properties is not None and inlet is None:
+            raise ValueError("Для расчёта течения задай условия в cooling.inlet.")
         if cooling is not None:
             boundaries = section_boundaries(contour, cooling["sections"])
             throat_diameter = 2 * min(radius for _, radius, _ in contour)
@@ -47,6 +51,11 @@ def main():
             add_cooling_geometry(rows, ribs, boundaries)
         if inlet is not None:
             add_coolant_inlet(rows, inlet)
+        if coolant_properties is not None:
+            fuel_flow = chamber.mass_flow_kg_s / (1 + chamber.mixture_ratio)
+            coolant_flow, coolant_loss = add_coolant_flow(
+                rows, ribs, coolant_properties, config["operating"]["fuel"], fuel_flow
+            )
         write_sections(output, rows)
     except (OSError, KeyError, TypeError, ValueError) as error:
         parser.error(str(error))
@@ -66,6 +75,12 @@ def main():
         direction = "к срезу" if inlet["at"] == "головка" else "к головке"
         print(f"Подача охладителя: {inlet['at']} → {direction}; "
               f"{inlet['temperature_k']:.2f} К, {inlet['pressure_pa'] / 1e6:.3f} МПа")
+    if coolant_properties is not None:
+        print(f"Расход охладителя: {coolant_flow:.2f} кг/с")
+        print(f"Потери на трение: {coolant_loss / 1e6:.3f} МПа "
+              f"({100 * coolant_loss / chamber.pressure_pa:.2f}% от давления в камере)")
+        if coolant_loss >= inlet["pressure_pa"]:
+            print("Заданного давления подачи недостаточно для расчётного расхода.")
     print(f"Таблица: {output.resolve()}")
 
 

@@ -1,0 +1,90 @@
+"""First-pass coolant flow with constant liquid and rib properties."""
+
+import math
+from bisect import bisect_right
+
+
+# Rectangular-channel form factor on page 55.
+SHAPE_FACTORS = (
+    (0.05, 1.50), (0.10, 1.32), (0.20, 1.25), (0.30, 1.10),
+    (0.40, 1.03), (0.50, 0.97), (0.70, 0.91), (1.00, 0.90),
+)
+
+
+def friction_factor(reynolds, relative_roughness, aspect):
+    if not SHAPE_FACTORS[0][0] <= aspect <= 1:
+        raise ValueError("Отношение сторон канала вне диапазона таблицы на стр. 55.")
+    index = min(bisect_right(SHAPE_FACTORS, (aspect, math.inf)), len(SHAPE_FACTORS) - 1)
+    (a, fa), (b, fb) = SHAPE_FACTORS[index - 1:index + 1]
+    shape = fa + (fb - fa) * (aspect - a) / (b - a)
+    if reynolds < 3500:
+        return 64 * shape / reynolds
+    if not 0.0001 <= relative_roughness <= 0.06001:
+        raise ValueError("Относительная шероховатость вне диапазона формул на стр. 55.")
+    if reynolds >= 560 / relative_roughness:
+        return shape / (2 * math.log10(3.7 / relative_roughness))**2
+    if relative_roughness >= 0.01:
+        return 0.1 * (1.46 * relative_roughness + 100 / reynolds)**0.25 * shape
+    return 1.42 * shape / math.log10(reynolds / relative_roughness)**2
+
+
+def add_coolant_flow(rows, ribs, properties, fuel, fuel_flow):
+    if properties["fuel"].casefold() != fuel.casefold():
+        raise ValueError(f"В cooling.flow нужны свойства для выбранного горючего {fuel}.")
+    density, viscosity, specific_heat, conductivity, rib_conductivity, roughness_mm, fraction = (
+        properties[key] for key in (
+            "density_kg_m3", "viscosity_pa_s", "specific_heat_j_kg_k", "conductivity_w_m_k",
+            "rib_conductivity_w_m_k", "roughness_mm", "fuel_flow_fraction",
+        )
+    )
+    if not all(
+        type(value) in (int, float) and math.isfinite(value) and value > 0
+        for value in (density, viscosity, specific_heat, conductivity, rib_conductivity, roughness_mm, fraction)
+    ) or fraction > 1:
+        raise ValueError("Свойства и шероховатость должны быть положительными, доля расхода — до 1.")
+    mass_flow = fuel_flow * fraction
+    prandtl = specific_heat * viscosity / conductivity
+
+    def flow_at(geometry):
+        speed = mass_flow / (density * geometry["coolant_flow_area_m2"])
+        diameter = geometry["coolant_hydraulic_D_m"]
+        reynolds = density * speed * diameter / viscosity
+        return speed, diameter, reynolds
+
+    for row in rows:
+        speed, diameter, reynolds = flow_at(row)
+        if reynolds < 3500:
+            nusselt = 0.33 * reynolds**0.5 * prandtl**(1 / 3)
+        else:
+            nusselt = 0.023 * reynolds**0.8 * prandtl**0.4
+        alpha = nusselt * conductivity / diameter
+        psi = ribs.height_m * math.sqrt(2 * alpha / (rib_conductivity * ribs.rib_m))
+        efficiency = math.tanh(psi) / psi
+        pitch = row["rib_pitch_m"]
+        rib_factor = 1 + (2 * ribs.height_m * efficiency - ribs.rib_m) / pitch
+        row.update(
+            coolant_speed_m_s=speed, coolant_Re=reynolds, coolant_Pr=prandtl, coolant_Nu=nusselt,
+            coolant_alpha_W_m2_K=alpha, coolant_rib_efficiency=efficiency,
+            coolant_effective_alpha_W_m2_K=alpha * rib_factor,
+            coolant_friction_dp_to_next_pa="", coolant_pressure_pa="",
+        )
+
+    flow_rows = rows if rows[0]["coolant_flow_order"] == 1 else rows[::-1]
+    inlet_pressure = flow_rows[0]["coolant_inlet_p_Pa"]
+    total_loss = 0.0
+    flow_rows[0]["coolant_pressure_pa"] = inlet_pressure
+    for current, following in zip(flow_rows, flow_rows[1:]):
+        axial_first = min(current, following, key=lambda row: row["i"])
+        # Each rib-count change is a mesh boundary. Evaluate within the segment
+        # so the channel area on one side of a jump is never averaged with the other.
+        geometry = ribs.geometry_at((current["D_m"] + following["D_m"]) / 2)
+        speed, diameter, reynolds = flow_at(geometry)
+        width = geometry["channel_width_m"]
+        aspect = min(width, ribs.height_m) / max(width, ribs.height_m)
+        relative_roughness = roughness_mm / (1000 * diameter)
+        xi = friction_factor(reynolds, relative_roughness, aspect)
+        loss = xi * (axial_first["ds_to_next_m"] / diameter) * (density * speed**2 / 2)
+        total_loss += loss
+        current["coolant_friction_dp_to_next_pa"] = loss
+        following["coolant_pressure_pa"] = inlet_pressure - total_loss
+    return mass_flow, total_loss
