@@ -10,6 +10,7 @@ from sections.cooling import (
     RectangularRibs, add_coolant_inlet, add_cooling_geometry, section_boundaries,
 )
 from sections.sections import make_sections, mesh_from_config, write_sections
+from sections.thermal import add_thermal_balance
 
 
 def main():
@@ -36,8 +37,11 @@ def main():
         cooling = config.get("cooling")
         inlet = cooling.get("inlet") if cooling is not None else None
         coolant_properties = cooling.get("flow") if cooling is not None else None
+        thermal = cooling.get("thermal") if cooling is not None else None
         if coolant_properties is not None and inlet is None:
             raise ValueError("Для расчёта течения задай условия в cooling.inlet.")
+        if thermal is not None and coolant_properties is None:
+            raise ValueError("Для теплового баланса задай свойства охладителя в cooling.flow.")
         if cooling is not None:
             boundaries = section_boundaries(contour, cooling["sections"])
             throat_diameter = 2 * min(radius for _, radius, _ in contour)
@@ -55,6 +59,11 @@ def main():
             fuel_flow = chamber.mass_flow_kg_s / (1 + chamber.mixture_ratio)
             coolant_flow, coolant_loss = add_coolant_flow(
                 rows, ribs, coolant_properties, config["operating"]["fuel"], fuel_flow
+            )
+        if thermal is not None:
+            coolant_inlet_temperature, coolant_outlet_temperature, heat = add_thermal_balance(
+                rows, thermal, coolant_flow, coolant_properties["specific_heat_j_kg_k"],
+                chamber.temperature_k,
             )
         write_sections(output, rows)
     except (OSError, KeyError, TypeError, ValueError) as error:
@@ -81,6 +90,9 @@ def main():
               f"({100 * coolant_loss / chamber.pressure_pa:.2f}% от давления в камере)")
         if coolant_loss >= inlet["pressure_pa"]:
             print("Заданного давления подачи недостаточно для расчётного расхода.")
+    if thermal is not None:
+        print(f"Пробный конвективный подогрев охладителя: {coolant_inlet_temperature:.2f} → "
+              f"{coolant_outlet_temperature:.2f} К, тепловая мощность {heat / 1e6:.3f} МВт")
     print(f"Таблица: {output.resolve()}")
 
 

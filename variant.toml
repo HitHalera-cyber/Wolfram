@@ -62,3 +62,9 @@ specific_heat_j_kg_k = 2000.0
 conductivity_w_m_k = 0.13
 rib_conductivity_w_m_k = 300.0
 roughness_mm = 0.005
+
+[cooling.thermal]
+# Пробная конвекция для проверки теплового баланса. Лучистый поток пока не входит.
+gas_convection_w_m2_k = 1200.0
+gas_recovery_factor = 0.9
+wall_conductivity_w_m_k = 300.0
