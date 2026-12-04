@@ -5,6 +5,7 @@ import tomllib
 from pathlib import Path
 
 from Soplo_Table import DATA_DIR, TABLE_FILENAME
+from sections.cooling import RectangularRibs, add_cooling_geometry, section_boundaries
 from sections.sections import make_sections, mesh_from_config, write_sections
 
 
@@ -28,10 +29,19 @@ def main():
         except ImportError as error:
             raise ValueError(f"Установи зависимости: python -m pip install -r sections/requirements.txt. {error}") from error
         chamber = calculate_chamber(config["operating"], config["geometry"])
+        contour = chamber.contour
+        cooling = config.get("cooling")
+        if cooling is not None:
+            boundaries = section_boundaries(contour, cooling["sections"])
+            throat_diameter = 2 * min(radius for _, radius, _ in contour)
+            ribs = RectangularRibs.from_config(cooling, throat_diameter)
+            contour = ribs.mark_pitch_transitions(contour)
         rows = make_sections(
-            chamber.contour, None, None, chamber.temperature_k, chamber.pressure_pa,
+            contour, None, None, chamber.temperature_k, chamber.pressure_pa,
             chamber.gamma, chamber.gas_constant, mesh=mesh,
         )
+        if cooling is not None:
+            add_cooling_geometry(rows, ribs, boundaries)
         write_sections(output, rows)
     except (OSError, KeyError, TypeError, ValueError) as error:
         parser.error(str(error))
@@ -45,6 +55,8 @@ def main():
           f"R={chamber.gas_constant:.2f} Дж/(кг·К)")
     print(f"Диаметры горла и среза: {throat['D_m']:.4f} м и {rows[-1]['D_m']:.4f} м")
     print(f"Записано сечений: {len(rows)}")
+    if cooling is not None:
+        print(f"Секций охлаждения: {len(boundaries)}; рёбер в горле: {throat['rib_count']}")
     print(f"Таблица: {output.resolve()}")
 
 

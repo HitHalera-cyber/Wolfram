@@ -24,3 +24,24 @@ throat_refinement = 3.0
 [files]
 # Путь отсчитывается от папки этого конфига.
 output = "sections_variant.csv"
+
+[cooling]
+# Пробные размеры для одного непрерывного тракта с продольными рёбрами.
+wall_mm = 1.0
+channel_height_mm = 3.0
+rib_thickness_mm = 1.0
+throat_min_pitch_mm = 2.5
+max_pitch_mm = 6.0
+
+# Предварительные границы. Уточняются после расчёта тепловых потоков.
+[[cooling.sections]]
+start_at = "головка"
+name = "Камера"
+
+[[cooling.sections]]
+start_at = "начало сужения"
+name = "Околокритическая зона"
+
+[[cooling.sections]]
+start_at = "точка M"
+name = "Закритическая зона"

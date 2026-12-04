@@ -1,0 +1,101 @@
+"""Geometry of a continuous cooling passage with longitudinal rectangular ribs."""
+
+import math
+from bisect import bisect_right
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class RectangularRibs:
+    wall_m: float
+    height_m: float
+    rib_m: float
+    max_pitch_m: float
+    throat_count: int
+
+    @classmethod
+    def from_config(cls, config, throat_diameter):
+        wall, height, rib, min_pitch, max_pitch = (
+            config[name] / 1000 for name in (
+                "wall_mm", "channel_height_mm", "rib_thickness_mm",
+                "throat_min_pitch_mm", "max_pitch_mm",
+            )
+        )
+        if not all(math.isfinite(value) and value > 0 for value in (wall, height, rib, min_pitch, max_pitch)):
+            raise ValueError("Размеры стенки, каналов, рёбер и шага должны быть положительными.")
+        if not rib < min_pitch < max_pitch:
+            raise ValueError("Толщина ребра должна быть меньше минимального шага, а тот — меньше максимального.")
+        circumference = math.pi * (throat_diameter + 2 * wall + height)
+        # Round down to an even count for paired milling without violating the minimum throat pitch.
+        count = 2 * math.floor(circumference / (2 * min_pitch))
+        if count < 2 or circumference / count >= max_pitch:
+            raise ValueError("Заданные ограничения шага несовместимы с парным оребрением в горле.")
+        return cls(wall, height, rib, max_pitch, count)
+
+    def geometry_at(self, diameter):
+        mean_diameter = diameter + 2 * self.wall_m + self.height_m
+        circumference = math.pi * mean_diameter
+        count = self.throat_count
+        while circumference / count >= self.max_pitch_m * (1 - 1e-12):
+            count *= 2
+        pitch = circumference / count
+        width = pitch - self.rib_m
+        if width <= 0:
+            raise ValueError("Рёбра перекрывают канал. Проверь толщину ребра и шаг.")
+        channel_area = self.height_m * width
+        return {
+            "coolant_mean_D_m": mean_diameter,
+            "rib_count": count,
+            "rib_pitch_m": pitch,
+            "channel_width_m": width,
+            "coolant_flow_area_m2": channel_area * count,
+            "coolant_hydraulic_D_m": 2 * channel_area / (width + self.height_m),
+            "hot_wall_thickness_m": self.wall_m,
+        }
+
+    def mark_pitch_transitions(self, contour):
+        points = list(contour)
+        count = self.throat_count
+        max_diameter = 2 * max(point[1] for point in contour)
+        while True:
+            diameter = count * self.max_pitch_m / math.pi - 2 * self.wall_m - self.height_m
+            if diameter > max_diameter:
+                break
+            target = diameter / 2
+            # At exact contour knots, retain their radius and combine the labels.
+            for index, (x, radius, label) in enumerate(contour):
+                if math.isclose(radius, target, rel_tol=1e-12):
+                    points.append((x, radius, "смена числа рёбер"))
+                if index + 1 == len(contour):
+                    break
+                next_x, next_radius, _ = contour[index + 1]
+                if (radius - target) * (next_radius - target) < 0:
+                    if any(math.isclose(value, target, rel_tol=1e-12) for value in (radius, next_radius)):
+                        continue
+                    crossing = x + (next_x - x) * ((target - radius) / (next_radius - radius))
+                    points.append((crossing, target, "смена числа рёбер"))
+            count *= 2
+
+        merged = {}
+        for x, radius, label in points:
+            previous = merged.get(x)
+            labels = " / ".join(name for name in ((previous[1] if previous else ""), label) if name)
+            merged[x] = radius, labels
+        return [(x, radius, label) for x, (radius, label) in sorted(merged.items())]
+
+
+def section_boundaries(contour, config):
+    anchors = {label: x for x, _, label in contour if label}
+    boundaries = [(anchors[section["start_at"]], section["name"]) for section in config]
+    if not boundaries or boundaries[0][0] != contour[0][0]:
+        raise ValueError("Первая секция охлаждения должна начинаться у головки.")
+    if any(b[0] <= a[0] for a, b in zip(boundaries, boundaries[1:])) or boundaries[-1][0] >= contour[-1][0]:
+        raise ValueError("Начала секций охлаждения должны идти по порядку и находиться до среза.")
+    return boundaries
+
+
+def add_cooling_geometry(rows, ribs, boundaries):
+    starts = [x for x, _ in boundaries]
+    for row in rows:
+        index = bisect_right(starts, row["x_m"]) - 1
+        row.update(cooling_section=boundaries[index][1], **ribs.geometry_at(row["D_m"]))
