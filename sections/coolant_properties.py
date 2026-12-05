@@ -16,6 +16,13 @@ PROPERTY_KEYS = (
     "density_kg_m3", "specific_heat_j_kg_k", "viscosity_pa_s", "conductivity_w_m_k",
 )
 
+# GRD.pdf, Appendix A, characteristic-properties tables A.1.1–A.10.1.
+CRITICAL_TEMPERATURE_K = {
+    "UDMH": 523.0, "A50": 607.2, "Ethanol": 516.6, "H2O": 647.12,
+    "Kerosene": 673.0, "He": 5.04, "NH3": 405.4, "LOX": 154.7,
+    "LH2": 33.26, "CH4": 190.55,
+}
+
 
 @lru_cache(maxsize=1)
 def _load_tables():

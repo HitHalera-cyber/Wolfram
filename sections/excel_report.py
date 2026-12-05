@@ -108,7 +108,7 @@ def write_cooling_workbook(path, rows, chamber_pressure_pa, *, checks=()):
     if checks:
         control = _write_sheet(
             book, "Контроль",
-            ("Показатель", "Ед.", "Максимум", "Предел", "Сечение максимума", "x максимума, м",
+            ("Показатель", "Ед.", "Расчётное значение", "Предел", "Расчётное сечение", "x, м",
              "Первое превышение по потоку", "x превышения, м", "Результат"),
             (
                 (check.name, check.unit, check.maximum, check.limit,

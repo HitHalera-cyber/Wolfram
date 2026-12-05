@@ -3,6 +3,9 @@
 import math
 from dataclasses import dataclass
 
+from .coolant_flow import COOLANT_NAMES
+from .coolant_properties import CRITICAL_TEMPERATURE_K
+
 
 @dataclass(frozen=True)
 class LimitCheck:
@@ -36,3 +39,14 @@ def check_cooling_limits(rows, limits, chamber_pressure_pa):
         first_exceeded = next((row for value, row in zip(values, flow) if value > limit), None)
         checks.append(LimitCheck(name, unit, maximum, limit, maximum_section, first_exceeded))
     return checks
+
+
+def check_outlet_critical_temperature(rows):
+    outlet = max(rows, key=lambda row: row["coolant_flow_order"])
+    coolant = COOLANT_NAMES[outlet["coolant_name"].casefold()]
+    critical = CRITICAL_TEMPERATURE_K[coolant]
+    temperature = outlet["coolant_T_K"]
+    return LimitCheck(
+        "Температура охладителя на выходе (Tкр)", "К", temperature, critical, outlet,
+        outlet if temperature > critical else None,
+    )

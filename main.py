@@ -10,7 +10,7 @@ from sections.cooling import (
     RectangularRibs, add_coolant_inlet, add_cooling_geometry, section_boundaries,
 )
 from sections.mesh_plot import save_mesh_plot
-from sections.limits import check_cooling_limits
+from sections.limits import check_cooling_limits, check_outlet_critical_temperature
 from sections.sections import make_sections, mesh_from_config, write_sections
 from sections.radiation import add_radiation
 from sections.thermal import add_thermal_balance
@@ -103,6 +103,9 @@ def main():
             if thermal is None:
                 raise ValueError("Для проверки ограничений задай охлаждение и тепловой баланс.")
             checks = check_cooling_limits(rows, limits, chamber.pressure_pa)
+        if thermal is not None:
+            critical_check = check_outlet_critical_temperature(rows)
+            checks.append(critical_check)
         write_sections(output, rows)
         if excel is not None:
             from sections.excel_report import write_cooling_workbook
@@ -150,6 +153,11 @@ def main():
             print(f"Поправка H₂O: {rows[0]['radiation_h2o_beta']:.4f}, "
                   f"линейная экстраполяция до {chamber.temperature_k:.0f} К.")
     for check in checks:
+        if thermal is not None and check is critical_check:
+            status = "выше Tкр" if check.first_exceeded is not None else "не выше Tкр"
+            print(f"Температура охладителя на выходе: {check.maximum:.2f} К, "
+                  f"Tкр={check.limit:g} К ({status}).")
+            continue
         if check.first_exceeded is not None:
             row = check.first_exceeded
             print(f"{check.name}: {check.maximum:.2f} {check.unit}, выше предела "
