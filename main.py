@@ -6,7 +6,7 @@ import tomllib
 from pathlib import Path
 
 from Soplo_Table import DATA_DIR, TABLE_FILENAME
-from sections.coolant_flow import add_coolant_flow, select_coolant
+from sections.coolant_flow import select_coolant, solve_coolant
 from sections.cooling import (
     RectangularRibs, add_coolant_inlet, add_cooling_geometry, section_boundaries,
 )
@@ -75,21 +75,23 @@ def main():
             coolant_name, coolant_flow, coolant_properties = select_coolant(
                 flow_settings, config["operating"], chamber.mass_flow_kg_s, chamber.mixture_ratio,
             )
-            coolant_loss = add_coolant_flow(rows, ribs, coolant_properties, flow_settings, coolant_flow)
+
+            def solve_thermal(heat_capacity):
+                if thermal is None:
+                    return None
+                if layer is not None:
+                    from sections.near_wall import add_layer_balance
+
+                    return add_layer_balance(rows, thermal, layer, chamber, coolant_flow, heat_capacity)
+                return add_thermal_balance(rows, thermal, coolant_flow, heat_capacity, chamber.temperature_k)
+
+            coolant_loss, thermal_result = solve_coolant(
+                rows, ribs, coolant_properties, flow_settings, coolant_flow, coolant_name, inlet, solve_thermal,
+            )
             for row in rows:
                 row["coolant_name"] = coolant_name
-        if thermal is not None:
-            heat_capacity = coolant_properties["specific_heat_j_kg_k"]
-            if layer is not None:
-                from sections.near_wall import add_layer_balance
-
-                coolant_inlet_temperature, coolant_outlet_temperature, heat = add_layer_balance(
-                    rows, thermal, layer, chamber, coolant_flow, heat_capacity,
-                )
-            else:
-                coolant_inlet_temperature, coolant_outlet_temperature, heat = add_thermal_balance(
-                    rows, thermal, coolant_flow, heat_capacity, chamber.temperature_k,
-                )
+            if thermal_result is not None:
+                coolant_inlet_temperature, coolant_outlet_temperature, heat = thermal_result
         checks = []
         if limits is not None:
             if thermal is None:
@@ -131,6 +133,8 @@ def main():
               f"{inlet['temperature_k']:.2f} К, {inlet['pressure_pa'] / 1e6:.3f} МПа")
     if flow_settings is not None:
         print(f"Охладитель: {coolant_name}, расход {coolant_flow:.2f} кг/с")
+        if coolant_properties is None:
+            print("Свойства охладителя: приложение А, по температуре и табличному давлению.")
         print(f"Потери на трение: {coolant_loss / 1e6:.3f} МПа "
               f"({100 * coolant_loss / chamber.pressure_pa:.2f}% от давления в камере)")
         if coolant_loss >= inlet["pressure_pa"]:

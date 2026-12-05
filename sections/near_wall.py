@@ -84,7 +84,7 @@ def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity):
 
     # Initialize the wall field using the local profile factor.
     full = False
-    result = _march(rows, evaluate, temperature, conductivity, mass_flow * heat_capacity)
+    result = _march(rows, evaluate, temperature, conductivity, mass_flow, heat_capacity)
     for row in rows:
         row["convection_B_extrapolated"] = (
             constant_b is None and not CHART_GAMMA[0] <= chamber.gamma <= CHART_GAMMA[-1]
@@ -99,7 +99,7 @@ def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity):
         for index, (left, right) in enumerate(zip(rows, rows[1:])):
             dx = (right["x_m"] - left["x_m"]) / diameter_throat
             profile_integrals[right["i"]] = profile_integrals[left["i"]] + dx * (phi3[index] + phi3[index + 1]) / 2
-        result = _march(rows, evaluate, temperature, conductivity, mass_flow * heat_capacity, full=True)
+        result = _march(rows, evaluate, temperature, conductivity, mass_flow, heat_capacity, full=True)
         if max(abs(row["wall_gas_side_T_K"] - wall) for row, wall in zip(rows, walls)) < 0.01:
             for row in rows:
                 row["convection_phi3_integral"] = profile_integrals[row["i"]]
@@ -107,7 +107,7 @@ def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity):
     raise ValueError("Расчёт конвекции по (4.2) не сошёлся.")
 
 
-def _march(rows, evaluate, temperature, conductivity, capacity_rate, *, full=False):
+def _march(rows, evaluate, temperature, conductivity, mass_flow, heat_capacity, *, full=False):
     flow = rows if rows[0]["coolant_flow_order"] == 1 else rows[::-1]
     inlet = flow[0]["coolant_inlet_T_K"]
     previous_row = None
@@ -122,6 +122,7 @@ def _march(rows, evaluate, temperature, conductivity, capacity_rate, *, full=Fal
         prev_weight = weight = 0.5
         if previous_row is not None:
             axial_first = previous_row if previous_row["i"] < row["i"] else row
+            capacity_rate = mass_flow * axial_first.get("coolant_segment_cp_j_kg_k", heat_capacity)
             area_per_capacity = axial_first["wall_area_to_next_m2"] / capacity_rate
             if full and axial_first is rows[0]:
                 # Integral of the linearly varying regular part times x^-0.15.

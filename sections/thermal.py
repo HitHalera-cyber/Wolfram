@@ -26,7 +26,6 @@ def add_thermal_balance(rows, mode, mass_flow, heat_capacity, stagnation_tempera
         row["gas_recovery_T_K"] = recovery_temperature
         row["coolant_heat_to_next_W"] = ""
 
-    capacity_rate = mass_flow * heat_capacity
     coolant_temperature = flow_rows[0]["coolant_inlet_T_K"]
     inlet_temperature = coolant_temperature
     total_heat = 0.0
@@ -44,6 +43,7 @@ def add_thermal_balance(rows, mode, mass_flow, heat_capacity, stagnation_tempera
 
         following = flow_rows[index + 1]
         axial_first = row if row["i"] < following["i"] else following
+        capacity_rate = mass_flow * axial_first.get("coolant_segment_cp_j_kg_k", heat_capacity)
         half_area = axial_first["wall_area_to_next_m2"] / 2
         if half_area * conductance > capacity_rate:
             raise ValueError("Слишком крупный шаг для теплового баланса. Увеличь mesh.sections.")

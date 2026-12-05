@@ -72,6 +72,7 @@ name = "Закритическая зона"
 # Только выбранный охладитель должен входить в приложение А GRD.pdf.
 component = "fuel"
 component_flow_fraction = 1.0
+properties_source = "appendix_a" # "constant" — значения из cooling.flow.properties
 rib_conductivity_w_m_k = 300.0
 roughness_mm = 0.005
 
