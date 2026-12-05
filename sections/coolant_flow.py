@@ -3,6 +3,24 @@
 import math
 from bisect import bisect_right
 
+# GRD.pdf, Appendix A. Aliases refer to the same substance, not to different grades.
+APPENDIX_COOLANTS = {
+    "UDMH": ("UDMH",),
+    "A50": ("A50",),
+    "Ethanol": ("Ethanol",),
+    "H2O": ("H2O",),
+    "Kerosene": ("Kerosene",),
+    "He": ("He",),
+    "NH3": ("NH3",),
+    "LOX": ("LOX", "O2", "LO2", "LO2_NASA", "GOX", "GO2"),
+    "LH2": ("LH2", "H2", "LH2_NASA", "GH2"),
+    "CH4": ("CH4", "LCH4_NASA", "GCH4"),
+}
+COOLANT_NAMES = {
+    name.casefold(): coolant
+    for coolant, names in APPENDIX_COOLANTS.items()
+    for name in names
+}
 
 # Rectangular-channel form factor on page 55.
 SHAPE_FACTORS = (
@@ -33,6 +51,10 @@ def select_coolant(config, operating, total_flow, mixture_ratio):
     if component not in ("fuel", "oxidizer"):
         raise ValueError('В cooling.flow.component выбери "fuel" или "oxidizer".')
     name = operating[component].strip()
+    coolant = COOLANT_NAMES.get(name.casefold())
+    if coolant is None:
+        names = ", ".join(APPENDIX_COOLANTS)
+        raise ValueError(f"{name!r} отсутствует в списке охладителей приложения А: {names}.")
     fraction = config.get("component_flow_fraction", config.get("fuel_flow_fraction", 1.0))
     if type(fraction) not in (int, float) or not math.isfinite(fraction) or not 0 < fraction <= 1:
         raise ValueError("Доля расхода охладителя должна быть больше 0 и не больше 1.")
@@ -41,7 +63,8 @@ def select_coolant(config, operating, total_flow, mixture_ratio):
     if catalog is None:
         # A legacy variant can still contain the original inline fuel properties.
         catalog = {config["fuel"]: config} if "fuel" in config and component == "fuel" else {}
-    properties = next((values for key, values in catalog.items() if key.casefold() == name.casefold()), None)
+    properties_by_name = {key.casefold(): values for key, values in catalog.items()}
+    properties = properties_by_name.get(name.casefold(), properties_by_name.get(coolant.casefold()))
     if properties is None:
         raise ValueError(f'В cooling.flow.properties."{name}" задай свойства выбранного охладителя.')
 

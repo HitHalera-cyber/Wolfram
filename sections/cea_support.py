@@ -8,20 +8,6 @@ from pathlib import Path
 
 _temporary_data = None
 
-# Appendix A of GRD.pdf, using stock RocketCEA cards for the two propellant roles.
-FUEL_NAMES = ("UDMH", "A50", "Ethanol", "Kerosene", "NH3", "LH2", "CH4")
-OXIDIZER_NAMES = ("LOX",)
-
-
-def _propellant_name(name, choices, label):
-    if isinstance(name, str):
-        canonical = next((choice for choice in choices if choice.casefold() == name.strip().casefold()), None)
-        if canonical is not None:
-            return canonical
-    names = ", ".join(choices)
-    raise ValueError(f"{label} {name!r} не поддерживается в этой роли. Допустимые значения: {names}.")
-
-
 def _usable_path(path):
     value = os.fspath(path)
     # The Fortran prefix buffer is 196 bytes, including a separator and a space.
@@ -64,11 +50,9 @@ def _temporary_data_dir():
 
 
 def create_cea(*, fuelName, oxName, **options):
-    fuel = _propellant_name(fuelName, FUEL_NAMES, "Горючее")
-    oxidizer = _propellant_name(oxName, OXIDIZER_NAMES, "Окислитель")
     import rocketcea.cea_obj as raw_cea
     from rocketcea.cea_obj_w_units import CEA_Obj
 
     if not _usable_path(raw_cea.get_rocketcea_data_dir()):
         raw_cea.ROCKETCEA_DATA_DIR = _temporary_data_dir()
-    return CEA_Obj(fuelName=fuel, oxName=oxidizer, **options)
+    return CEA_Obj(fuelName=fuelName, oxName=oxName, **options)
