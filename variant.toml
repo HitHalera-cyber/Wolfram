@@ -67,15 +67,18 @@ start_at = "точка M"
 name = "Закритическая зона"
 
 [cooling.flow]
-# Пробные постоянные свойства керосина и рёбер для первого расчёта.
-fuel = "Kerosene"
-fuel_flow_fraction = 1.0
+# "fuel" — горючее из operating, "oxidizer" — окислитель из operating.
+component = "fuel"
+component_flow_fraction = 1.0
+rib_conductivity_w_m_k = 300.0
+roughness_mm = 0.005
+
+[cooling.flow.properties."Kerosene"]
+# Пробные постоянные свойства. При смене охладителя задай блок с его именем из RocketCEA.
 density_kg_m3 = 800.0
 viscosity_pa_s = 0.0016
 specific_heat_j_kg_k = 2000.0
 conductivity_w_m_k = 0.13
-rib_conductivity_w_m_k = 300.0
-roughness_mm = 0.005
 
 [cooling.thermal]
 convection_model = "4.4" # §5.2; "4.2" для сравнения с интегральной формулой

@@ -28,21 +28,42 @@ def friction_factor(reynolds, relative_roughness, aspect):
     return 1.42 * shape / math.log10(reynolds / relative_roughness)**2
 
 
-def add_coolant_flow(rows, ribs, properties, fuel, fuel_flow):
-    if properties["fuel"].casefold() != fuel.casefold():
-        raise ValueError(f"В cooling.flow нужны свойства для выбранного горючего {fuel}.")
-    density, viscosity, specific_heat, conductivity, rib_conductivity, roughness_mm, fraction = (
+def select_coolant(config, operating, total_flow, mixture_ratio):
+    component = config.get("component", "fuel")
+    if component not in ("fuel", "oxidizer"):
+        raise ValueError('В cooling.flow.component выбери "fuel" или "oxidizer".')
+    name = operating[component]
+    fraction = config.get("component_flow_fraction", config.get("fuel_flow_fraction", 1.0))
+    if type(fraction) not in (int, float) or not math.isfinite(fraction) or not 0 < fraction <= 1:
+        raise ValueError("Доля расхода охладителя должна быть больше 0 и не больше 1.")
+
+    catalog = config.get("properties")
+    if catalog is None:
+        # A legacy variant can still contain the original inline fuel properties.
+        catalog = {config["fuel"]: config} if "fuel" in config and component == "fuel" else {}
+    properties = next((values for key, values in catalog.items() if key.casefold() == name.casefold()), None)
+    if properties is None:
+        raise ValueError(f'В cooling.flow.properties."{name}" задай свойства выбранного охладителя.')
+
+    component_flow = total_flow / (1 + mixture_ratio)
+    if component == "oxidizer":
+        component_flow *= mixture_ratio
+    return name, component_flow * fraction, properties
+
+
+def add_coolant_flow(rows, ribs, properties, settings, mass_flow):
+    density, viscosity, specific_heat, conductivity = (
         properties[key] for key in (
             "density_kg_m3", "viscosity_pa_s", "specific_heat_j_kg_k", "conductivity_w_m_k",
-            "rib_conductivity_w_m_k", "roughness_mm", "fuel_flow_fraction",
         )
     )
+    rib_conductivity = settings["rib_conductivity_w_m_k"]
+    roughness_mm = settings["roughness_mm"]
     if not all(
         type(value) in (int, float) and math.isfinite(value) and value > 0
-        for value in (density, viscosity, specific_heat, conductivity, rib_conductivity, roughness_mm, fraction)
-    ) or fraction > 1:
-        raise ValueError("Свойства и шероховатость должны быть положительными, доля расхода — до 1.")
-    mass_flow = fuel_flow * fraction
+        for value in (density, viscosity, specific_heat, conductivity, rib_conductivity, roughness_mm)
+    ):
+        raise ValueError("Свойства охладителя, теплопроводность рёбер и шероховатость должны быть положительными.")
     prandtl = specific_heat * viscosity / conductivity
 
     def flow_at(geometry):
@@ -87,4 +108,4 @@ def add_coolant_flow(rows, ribs, properties, fuel, fuel_flow):
         total_loss += loss
         current["coolant_friction_dp_to_next_pa"] = loss
         following["coolant_pressure_pa"] = inlet_pressure - total_loss
-    return mass_flow, total_loss
+    return total_loss

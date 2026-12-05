@@ -6,7 +6,7 @@ import tomllib
 from pathlib import Path
 
 from Soplo_Table import DATA_DIR, TABLE_FILENAME
-from sections.coolant_flow import add_coolant_flow
+from sections.coolant_flow import add_coolant_flow, select_coolant
 from sections.cooling import (
     RectangularRibs, add_coolant_inlet, add_cooling_geometry, section_boundaries,
 )
@@ -46,13 +46,13 @@ def main():
         contour = chamber.contour
         cooling = config.get("cooling")
         inlet = cooling.get("inlet") if cooling is not None else None
-        coolant_properties = cooling.get("flow") if cooling is not None else None
+        flow_settings = cooling.get("flow") if cooling is not None else None
         thermal = cooling.get("thermal") if cooling is not None else None
         layer = cooling.get("near_wall_layer") if cooling is not None else None
         limits = cooling.get("limits") if cooling is not None else None
-        if coolant_properties is not None and inlet is None:
+        if flow_settings is not None and inlet is None:
             raise ValueError("Для расчёта течения задай условия в cooling.inlet.")
-        if thermal is not None and coolant_properties is None:
+        if thermal is not None and flow_settings is None:
             raise ValueError("Для теплового баланса задай свойства охладителя в cooling.flow.")
         if radiation is not None and thermal is not None and layer is None:
             raise ValueError("Для совместного расчёта излучения и конвекции задай cooling.near_wall_layer.")
@@ -71,11 +71,13 @@ def main():
             add_cooling_geometry(rows, ribs, boundaries)
         if inlet is not None:
             add_coolant_inlet(rows, inlet)
-        if coolant_properties is not None:
-            fuel_flow = chamber.mass_flow_kg_s / (1 + chamber.mixture_ratio)
-            coolant_flow, coolant_loss = add_coolant_flow(
-                rows, ribs, coolant_properties, config["operating"]["fuel"], fuel_flow
+        if flow_settings is not None:
+            coolant_name, coolant_flow, coolant_properties = select_coolant(
+                flow_settings, config["operating"], chamber.mass_flow_kg_s, chamber.mixture_ratio,
             )
+            coolant_loss = add_coolant_flow(rows, ribs, coolant_properties, flow_settings, coolant_flow)
+            for row in rows:
+                row["coolant_name"] = coolant_name
         if thermal is not None:
             heat_capacity = coolant_properties["specific_heat_j_kg_k"]
             if layer is not None:
@@ -127,8 +129,8 @@ def main():
         direction = "к срезу" if inlet["at"] == "головка" else "к головке"
         print(f"Подача охладителя: {inlet['at']} → {direction}; "
               f"{inlet['temperature_k']:.2f} К, {inlet['pressure_pa'] / 1e6:.3f} МПа")
-    if coolant_properties is not None:
-        print(f"Расход охладителя: {coolant_flow:.2f} кг/с")
+    if flow_settings is not None:
+        print(f"Охладитель: {coolant_name}, расход {coolant_flow:.2f} кг/с")
         print(f"Потери на трение: {coolant_loss / 1e6:.3f} МПа "
               f"({100 * coolant_loss / chamber.pressure_pa:.2f}% от давления в камере)")
         if coolant_loss >= inlet["pressure_pa"]:
