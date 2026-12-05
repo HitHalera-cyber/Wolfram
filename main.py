@@ -102,7 +102,7 @@ def main():
         if limits is not None:
             if thermal is None:
                 raise ValueError("Для проверки ограничений задай охлаждение и тепловой баланс.")
-            checks = check_cooling_limits(rows, limits)
+            checks = check_cooling_limits(rows, limits, chamber.pressure_pa)
         if thermal is not None:
             critical_check = check_outlet_critical_temperature(rows)
             checks.append(critical_check)
@@ -110,7 +110,7 @@ def main():
         if excel is not None:
             from sections.excel_report import write_cooling_workbook
 
-            write_cooling_workbook(excel, rows, checks=checks, boundaries=boundaries)
+            write_cooling_workbook(excel, rows, chamber.pressure_pa, checks=checks, boundaries=boundaries)
         if plot is not None:
             save_mesh_plot(plot, contour, rows)
     except ImportError as error:
@@ -138,7 +138,8 @@ def main():
         if coolant_properties is None:
             print("Свойства охладителя: приложение А, по температуре и табличному давлению.")
         print(f"Потери на трение: {coolant_loss / 1e6:.3f} МПа "
-              f"({100 * coolant_loss / inlet['pressure_pa']:.2f}% от давления подачи)")
+              f"({100 * coolant_loss / chamber.pressure_pa:.2f}% от давления в камере, "
+              f"{100 * coolant_loss / inlet['pressure_pa']:.2f}% от давления подачи)")
         if coolant_loss >= inlet["pressure_pa"]:
             print("Заданного давления подачи недостаточно для расчётного расхода.")
     if thermal is not None:

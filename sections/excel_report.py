@@ -107,7 +107,7 @@ def _write_profiles(book, rows, flow, boundaries):
         sheet.add_chart(chart, f"I{2 + 23 * index}")
 
 
-def write_cooling_workbook(path, rows, *, checks=(), boundaries=()):
+def write_cooling_workbook(path, rows, chamber_pressure_pa, *, checks=(), boundaries=()):
     if "coolant_pressure_pa" not in rows[0]:
         raise ValueError("Для отчёта Excel нужен расчёт охладителя из блока cooling.flow.")
     book = Workbook()
@@ -172,6 +172,7 @@ def write_cooling_workbook(path, rows, *, checks=(), boundaries=()):
     first = hydraulic.max_row + 2
     for offset, (label, value) in enumerate((
         ("Суммарные потери, МПа", total_loss / 1e6),
+        ("Потери от давления в камере, %", 100 * total_loss / chamber_pressure_pa),
         ("Потери от давления подачи, %", 100 * total_loss / flow[0]["coolant_pressure_pa"]),
     )):
         row = first + offset
