@@ -98,3 +98,11 @@ coolant_max_k = 520.0
 wall_gas_max_k = 850.0
 wall_coolant_max_k = 750.0
 pressure_loss_max_percent = 25.0
+
+# Излучение по (4.5)–(4.6). Раскомментируй для режима внутри номограмм.
+# Текущая температура ядра (3740 К) выше верхней кривой рис. 4.7в (3000 К).
+# [radiation]
+# wall_emissivity = 0.8
+# equivalent_path_m = 0.4  # пробная эквивалентная длина луча
+# layer_transmission = 0.9 # пробный коэффициент ослабления пристеночным слоем
+# head_transition_m = 0.075

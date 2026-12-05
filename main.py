@@ -11,6 +11,7 @@ from sections.cooling import (
     RectangularRibs, add_coolant_inlet, add_cooling_geometry, section_boundaries,
 )
 from sections.sections import make_sections, mesh_from_config, write_sections
+from sections.radiation import add_radiation
 from sections.thermal import add_thermal_balance
 
 
@@ -33,7 +34,10 @@ def main():
             from chamber import calculate_chamber
         except ImportError as error:
             raise ValueError(f"Установи зависимости: python -m pip install -r sections/requirements.txt. {error}") from error
-        chamber = calculate_chamber(config["operating"], config["geometry"])
+        radiation = config.get("radiation")
+        chamber = calculate_chamber(
+            config["operating"], config["geometry"], include_radiation=radiation is not None,
+        )
         contour = chamber.contour
         cooling = config.get("cooling")
         inlet = cooling.get("inlet") if cooling is not None else None
@@ -45,6 +49,8 @@ def main():
             raise ValueError("Для расчёта течения задай условия в cooling.inlet.")
         if thermal is not None and coolant_properties is None:
             raise ValueError("Для теплового баланса задай свойства охладителя в cooling.flow.")
+        if radiation is not None and thermal is not None and layer is None:
+            raise ValueError("Для совместного расчёта излучения и конвекции задай cooling.near_wall_layer.")
         if cooling is not None:
             boundaries = section_boundaries(contour, cooling["sections"])
             throat_diameter = 2 * min(radius for _, radius, _ in contour)
@@ -54,6 +60,8 @@ def main():
             contour, None, None, chamber.temperature_k, chamber.pressure_pa,
             chamber.gamma, chamber.gas_constant, mesh=mesh,
         )
+        if radiation is not None:
+            chamber_radiative_flux = add_radiation(rows, radiation, chamber)
         if cooling is not None:
             add_cooling_geometry(rows, ribs, boundaries)
         if inlet is not None:
@@ -117,8 +125,11 @@ def main():
         if coolant_loss >= inlet["pressure_pa"]:
             print("Заданного давления подачи недостаточно для расчётного расхода.")
     if thermal is not None:
-        print(f"Пробный конвективный подогрев охладителя: {coolant_inlet_temperature:.2f} → "
+        heating = "с излучением" if radiation is not None else "от конвекции"
+        print(f"Пробный подогрев охладителя {heating}: {coolant_inlet_temperature:.2f} → "
               f"{coolant_outlet_temperature:.2f} К, тепловая мощность {heat / 1e6:.3f} МВт")
+    if radiation is not None:
+        print(f"Базовый лучистый поток в камере: {chamber_radiative_flux / 1e6:.3f} МВт/м²")
     for check in checks:
         print(check)
     print(f"Таблица: {output.resolve()}")

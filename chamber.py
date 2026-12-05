@@ -22,6 +22,8 @@ class ChamberResult:
     gamma: float
     gas_constant: float
     contour: list[tuple[float, float, str]]
+    h2o_mole_fraction: float = 0.0
+    co2_mole_fraction: float = 0.0
 
 
 def build_contour(throat_radius, exit_radius, exit_length, beta_m, beta_a, geometry):
@@ -118,7 +120,7 @@ def build_contour(throat_radius, exit_radius, exit_length, beta_m, beta_a, geome
     return points
 
 
-def calculate_chamber(operating, geometry):
+def calculate_chamber(operating, geometry, *, include_radiation=False):
     pressure = operating["chamber_pressure_pa"]
     exit_pressure = operating["exit_pressure_pa"]
     thrust = operating["vacuum_thrust_n"]
@@ -189,7 +191,12 @@ def calculate_chamber(operating, geometry):
         throat_radius, throat_radius * diameter_ratio, relative_exit_length * throat_radius,
         beta_m, math.radians(beta_a_deg), geometry,
     )
+    fractions = {}
+    if include_radiation:
+        _, fractions = cea.get_SpeciesMoleFractions(Pc=pressure, MR=ratio, eps=eps)
     return ChamberResult(
         ratio, excess, velocity, mass_flow, temperature, pressure, gamma,
         8314.46261815324 / molar_mass, contour,
+        float(fractions.get("H2O", (0.0, 0.0))[1]),
+        float(fractions.get("CO2", (0.0, 0.0))[1]),
     )

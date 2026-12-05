@@ -72,17 +72,19 @@ def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity):
             axial_first = previous_row if previous_row["i"] < row["i"] else row
             factor = axial_first["wall_area_to_next_m2"] / (2 * capacity_rate)
         base_temperature = coolant_temperature + factor * previous_flux
+        radiation = row.get("radiative_heat_flux_W_m2", 0.0)
 
         # Substitute the trapezoidal coolant energy balance into the wall heat balance.
         def residual(wall_temperature):
             _, _, flux = evaluate(row, wall_temperature)
-            return wall_temperature - base_temperature - (resistance + factor) * flux
+            return wall_temperature - base_temperature - (resistance + factor) * (flux + radiation)
 
         if base_temperature <= 0:
             raise ValueError("Тепловой баланс вышел за пределы положительных температур.")
-        low, high = sorted((base_temperature, temperature))
+        low, high = sorted((base_temperature + (resistance + factor) * radiation, temperature))
         wall = brentq(residual, low, high)
-        b, s, flux = evaluate(row, wall)
+        b, s, convective_flux = evaluate(row, wall)
+        flux = convective_flux + radiation
         rise = factor * (previous_flux + flux)
         if previous_row is not None:
             heat = capacity_rate * rise
@@ -92,7 +94,7 @@ def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity):
         row.update(
             near_wall_layer_T_K=temperature, convection_B=b, convection_S=s,
             coolant_T_K=coolant_temperature,
-            convective_heat_flux_W_m2=flux, wall_gas_side_T_K=wall,
+            convective_heat_flux_W_m2=convective_flux, total_heat_flux_W_m2=flux, wall_gas_side_T_K=wall,
             wall_coolant_side_T_K=coolant_temperature + flux / coolant_alpha,
             coolant_heat_to_next_W="",
         )
