@@ -10,6 +10,7 @@ from sections.coolant_flow import add_coolant_flow
 from sections.cooling import (
     RectangularRibs, add_coolant_inlet, add_cooling_geometry, section_boundaries,
 )
+from sections.mesh_plot import save_mesh_plot
 from sections.sections import make_sections, mesh_from_config, write_sections
 from sections.radiation import add_radiation
 from sections.thermal import add_thermal_balance
@@ -29,6 +30,10 @@ def main():
         inputs = {args.config.resolve(), (DATA_DIR / TABLE_FILENAME).resolve()}
         if output.suffix.lower() != ".csv" or output.resolve() in inputs:
             raise ValueError("Для таблицы сечений укажи отдельный выходной файл .csv.")
+        plot_name = config["files"].get("mesh_plot")
+        plot = args.config.parent / plot_name if plot_name else None
+        if plot is not None and (plot.suffix.lower() != ".png" or plot.resolve() in inputs | {output.resolve()}):
+            raise ValueError("Для графика сетки укажи отдельный выходной файл .png.")
         mesh = mesh_from_config(config["mesh"])
         try:
             from chamber import calculate_chamber
@@ -100,6 +105,10 @@ def main():
                 if value > limit:
                     checks.append(f"{label}: {value:.2f} {units}, выше предела {limit:g} {units}.")
         write_sections(output, rows)
+        if plot is not None:
+            save_mesh_plot(plot, contour, rows)
+    except ImportError as error:
+        parser.error(f"Установи зависимости: python -m pip install -r sections/requirements.txt. {error}")
     except (OSError, KeyError, TypeError, ValueError) as error:
         parser.error(str(error))
 
@@ -128,6 +137,8 @@ def main():
         heating = "с излучением" if radiation is not None else "от конвекции"
         print(f"Пробный подогрев охладителя {heating}: {coolant_inlet_temperature:.2f} → "
               f"{coolant_outlet_temperature:.2f} К, тепловая мощность {heat / 1e6:.3f} МВт")
+        if rows[0].get("convection_B_extrapolated"):
+            print(f"Коэффициент B: линейная экстраполяция рис. 4.4 для k={chamber.gamma:.4f}.")
     if radiation is not None:
         print(f"Базовый лучистый поток в камере: {chamber_radiative_flux / 1e6:.3f} МВт/м²")
         if rows[0]["radiation_h2o_beta_extrapolated"]:
@@ -136,6 +147,8 @@ def main():
     for check in checks:
         print(check)
     print(f"Таблица: {output.resolve()}")
+    if plot is not None:
+        print(f"График сетки: {plot.resolve()}")
 
 
 if __name__ == "__main__":

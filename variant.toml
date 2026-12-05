@@ -28,13 +28,16 @@ contraction_angle_deg = 50.0
 exit_angle_deg = 9.5
 
 [mesh]
-sections = 60
-throat_half_width_fraction = 0.10
-throat_refinement = 3.0
+method = "graded"
+# Равномерный базовый шаг и геометрическое сгущение с обеих сторон горла.
+base_step_m = 0.01
+growth_ratio = 1.2
+throat_layers = 12
 
 [files]
 # Путь отсчитывается от папки этого конфига.
 output = "sections_variant.csv"
+mesh_plot = "mesh_profile.png"
 
 [cooling]
 # Пробные размеры для одного непрерывного тракта с продольными рёбрами.
@@ -90,7 +93,8 @@ viscosity_pa_s = 0.000075
 # Дополнительно к табл. 5.1 для формулы (4.4).
 prandtl = 0.72
 nonisobaric_factor = 1.0
-# B берётся с оцифрованного рис. 4.4 при k от 1.10 до 1.25.
+# В диапазоне k от 1.10 до 1.25 используем интерполяцию рис. 4.4.
+# Вне диапазона продолжаем линейно по двум крайним кривым.
 # При необходимости b_coefficient задаёт B вручную (без умножения на 1000).
 
 [cooling.limits]

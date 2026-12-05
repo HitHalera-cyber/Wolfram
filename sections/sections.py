@@ -5,6 +5,7 @@ import csv
 import math
 import tomllib
 from bisect import bisect_left, bisect_right
+from dataclasses import dataclass
 from pathlib import Path
 
 if __package__:
@@ -92,6 +93,63 @@ def relative_grid(points, throat, count, throat_fraction, refinement):
     return stations
 
 
+@dataclass(frozen=True)
+class GradedMesh:
+    base_step_m: float
+    growth_ratio: float
+    throat_layers: int
+
+    def stations(self, points, throat):
+        axes = [point[0] for point in points]
+        start, end = axes[0], axes[-1]
+        throat_x = axes[throat]
+        contraction_x = next(
+            left[0] for left, right in zip(points[:throat], points[1:throat + 1])
+            if right[1] < left[1]
+        )
+        labels = {x: label for x, _, label in points if label}
+        anchors = sorted({start, contraction_x, throat_x, end, *labels})
+
+        def distance_from_throat(length):
+            weights = [self.growth_ratio**-i for i in reversed(range(self.throat_layers))]
+            uniform_count = max(0, math.ceil(length / self.base_step_m - sum(weights)))
+            weights.extend([1.0] * uniform_count)
+            step = length / sum(weights)
+            distances = []
+            distance = 0.0
+            for weight in weights[:-1]:
+                distance += step * weight
+                distances.append(distance)
+            return distances
+
+        candidates = [
+            throat_x - d for d in distance_from_throat(throat_x - contraction_x)
+        ] + [
+            throat_x + d for d in distance_from_throat(end - throat_x)
+        ]
+        cylinder_length = contraction_x - start
+        cylinder_count = math.ceil(cylinder_length / self.base_step_m)
+        candidates.extend(start + cylinder_length * i / cylinder_count for i in range(1, cylinder_count))
+
+        # Keep the exact anchors when a mesh point lands on a required section.
+        tolerance = 1e-12 * (end - start)
+        for x in candidates:
+            i = bisect_left(anchors, x)
+            if ((i > 0 and x - anchors[i - 1] <= tolerance)
+                    or (i < len(anchors) and anchors[i] - x <= tolerance)):
+                continue
+            anchors.insert(i, x)
+
+        stations = []
+        for x in anchors[:-1]:
+            i = bisect_right(axes, x) - 1
+            xa, ra, _ = points[i]
+            xb, rb, _ = points[i + 1]
+            radius = ra + (rb - ra) * (x - xa) / (xb - xa)
+            stations.append((x, radius, labels.get(x, "")))
+        return [*stations, points[-1]]
+
+
 def make_sections(points, max_step, throat_step, t0, p0, gamma, gas_constant, *, mesh=None):
     throat = min(range(len(points)), key=lambda index: points[index][1])
     if not 0 < throat < len(points) - 1:
@@ -111,6 +169,8 @@ def make_sections(points, max_step, throat_step, t0, p0, gamma, gas_constant, *,
                 r = left[1] + fraction * (right[1] - left[1])
                 stations.append((x, r, left[2] if part == 0 else ""))
         stations.append(points[-1])
+    elif isinstance(mesh, GradedMesh):
+        stations = mesh.stations(points, throat)
     else:
         stations = relative_grid(points, throat, *mesh)
 
@@ -192,6 +252,16 @@ def gas_from_config(gas):
 
 
 def mesh_from_config(grid):
+    method = grid.get("method", "relative")
+    if method == "graded":
+        step, ratio, layers = grid["base_step_m"], grid["growth_ratio"], grid["throat_layers"]
+        if not math.isfinite(step) or step <= 0 or not math.isfinite(ratio) or ratio <= 1:
+            raise ValueError("Для сгущения нужны положительный базовый шаг и коэффициент роста больше 1.")
+        if type(layers) is not int or layers < 1:
+            raise ValueError("mesh.throat_layers должно быть положительным целым числом.")
+        return GradedMesh(step, ratio, layers)
+    if method != "relative":
+        raise ValueError('Для mesh.method выбери "graded" или "relative".')
     count = grid["sections"]
     fraction = grid["throat_half_width_fraction"]
     refinement = grid["throat_refinement"]

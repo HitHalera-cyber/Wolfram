@@ -7,21 +7,25 @@ import numpy as np
 from scipy.interpolate import RegularGridInterpolator
 from scipy.optimize import brentq
 
+CHART_GAMMA = (1.10, 1.15, 1.20, 1.25)
+
 
 def load_b_curve(gamma):
-    gamma_values = [1.10, 1.15, 1.20, 1.25]
-    if not gamma_values[0] <= gamma <= gamma_values[-1]:
-        raise ValueError("Рис. 4.4 охватывает k от 1,10 до 1,25. Вне диапазона задай b_coefficient.")
+    if not math.isfinite(gamma) or gamma <= 1:
+        raise ValueError("Для расчёта B показатель адиабаты должен быть больше 1.")
     path = Path(__file__).with_name("figure_4_4_b.csv")
     samples = np.loadtxt(path, delimiter=",", skiprows=1)
     interpolator = RegularGridInterpolator(
-        (samples[:, 0], gamma_values), samples[:, 1:] * 1e-3,
+        (samples[:, 0], CHART_GAMMA), samples[:, 1:] * 1e-3, bounds_error=False, fill_value=None,
     )
 
     def coefficient(relative_temperature):
         if not 0 <= relative_temperature <= 1:
             raise ValueError("Относительная температура стенки вне диапазона рис. 4.4 (0–1).")
-        return interpolator((relative_temperature, gamma)).item()
+        result = interpolator((relative_temperature, gamma)).item()
+        if result <= 0:
+            raise ValueError("Экстраполяция рис. 4.4 дала неположительный B. Проверь k или задай b_coefficient.")
+        return result
 
     return coefficient
 
@@ -81,6 +85,10 @@ def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity):
     # Initialize the wall field using the local profile factor.
     full = False
     result = _march(rows, evaluate, temperature, conductivity, mass_flow * heat_capacity)
+    for row in rows:
+        row["convection_B_extrapolated"] = (
+            constant_b is None and not CHART_GAMMA[0] <= chamber.gamma <= CHART_GAMMA[-1]
+        )
     if model == "4.4":
         return result
     full = True
