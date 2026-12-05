@@ -86,7 +86,13 @@ class RectangularRibs:
 
 def section_boundaries(contour, config):
     anchors = {label: x for x, _, label in contour if label}
-    boundaries = [(anchors[section["start_at"]], section["name"]) for section in config]
+    boundaries = []
+    for index, section in enumerate(config, 1):
+        start = section["start_at"]
+        if start not in anchors:
+            raise ValueError(f"В cooling.sections[{index}].start_at неизвестная точка {start!r}. "
+                             f"Доступные точки: {', '.join(anchors)}.")
+        boundaries.append((anchors[start], section["name"]))
     if not boundaries or boundaries[0][0] != contour[0][0]:
         raise ValueError("Первая секция охлаждения должна начинаться у головки.")
     if any(b[0] <= a[0] for a, b in zip(boundaries, boundaries[1:])) or boundaries[-1][0] >= contour[-1][0]:

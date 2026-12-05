@@ -255,8 +255,10 @@ def mesh_from_config(grid):
     method = grid.get("method", "relative")
     if method == "graded":
         step, ratio, layers = grid["base_step_m"], grid["growth_ratio"], grid["throat_layers"]
-        if not math.isfinite(step) or step <= 0 or not math.isfinite(ratio) or ratio <= 1:
-            raise ValueError("Для сгущения нужны положительный базовый шаг и коэффициент роста больше 1.")
+        if not math.isfinite(step) or step <= 0:
+            raise ValueError("В mesh.base_step_m нужен положительный шаг в метрах.")
+        if not math.isfinite(ratio) or ratio <= 1:
+            raise ValueError("В mesh.growth_ratio нужен коэффициент больше 1.")
         if type(layers) is not int or layers < 1:
             raise ValueError("mesh.throat_layers должно быть положительным целым числом.")
         return GradedMesh(step, ratio, layers)

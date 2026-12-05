@@ -5,6 +5,7 @@ import tomllib
 from pathlib import Path
 
 from Soplo_Table import DATA_DIR, TABLE_FILENAME
+from sections.config import read_config
 from sections.coolant_flow import select_coolant, solve_coolant
 from sections.cooling import (
     RectangularRibs, add_coolant_inlet, add_cooling_geometry, section_boundaries,
@@ -24,8 +25,7 @@ def main():
     )
     args = parser.parse_args()
     try:
-        with args.config.open("rb") as stream:
-            config = tomllib.load(stream)
+        config = read_config(args.config)
         output = args.config.parent / config["files"]["output"]
         inputs = {args.config.resolve(), (DATA_DIR / TABLE_FILENAME).resolve()}
         if output.suffix.lower() != ".csv" or output.resolve() in inputs:
@@ -115,6 +115,8 @@ def main():
             save_mesh_plot(plot, contour, rows)
     except ImportError as error:
         parser.error(f"Установи зависимости: python -m pip install -r sections/requirements.txt. {error}")
+    except tomllib.TOMLDecodeError as error:
+        parser.error(f"Ошибка формата TOML в {args.config}: {error}")
     except (OSError, KeyError, TypeError, ValueError) as error:
         parser.error(str(error))
 

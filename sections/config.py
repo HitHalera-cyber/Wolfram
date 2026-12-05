@@ -1,0 +1,113 @@
+"""Read the run configuration and identify missing or mistyped input fields."""
+
+import math
+import tomllib
+
+
+def _fields(table, path, *, numbers="", strings="", integers="", booleans="", arrays="",
+            optional_strings="", optional_numbers="", optional_booleans=""):
+    groups = (
+        (numbers, (int, float), "конечным числом", True),
+        (strings, (str,), "непустой строкой", True),
+        (integers, (int,), "целым числом", True),
+        (booleans, (bool,), "значением true или false", True),
+        (arrays, (list,), "массивом", True),
+        (optional_strings, (str,), "строкой", False),
+        (optional_numbers, (int, float), "конечным числом", False),
+        (optional_booleans, (bool,), "значением true или false", False),
+    )
+    for keys, types, description, required in groups:
+        for key in keys.split():
+            field = f"{path}.{key}"
+            if key not in table:
+                if required:
+                    raise ValueError(f"В конфигурации отсутствует поле {field}.")
+                continue
+            value = table[key]
+            if (type(value) not in types
+                    or (type(value) is float and not math.isfinite(value))
+                    or (required and type(value) is str and not value.strip())):
+                raise ValueError(f"Поле {field} должно быть {description}.")
+
+
+def read_config(path):
+    with path.open("rb") as stream:
+        config = tomllib.load(stream)
+
+    def table(name, parent=None, *, required=True):
+        container = config if parent is None else parent
+        key = name.rsplit(".", 1)[-1]
+        if key not in container:
+            if required:
+                raise ValueError(f"В конфигурации отсутствует блок [{name}].")
+            return None
+        value = container[key]
+        if not isinstance(value, dict):
+            raise ValueError(f"В конфигурации [{name}] должен быть таблицей TOML.")
+        return value
+
+    _fields(table("files"), "files", strings="output", optional_strings="excel_report mesh_plot")
+    operating = table("operating")
+    _fields(operating, "operating", strings="fuel oxidizer",
+            numbers="vacuum_thrust_n chamber_pressure_pa exit_pressure_pa", arrays="mixture_ratio_bounds")
+    bounds = operating["mixture_ratio_bounds"]
+    if len(bounds) != 2 or not all(type(value) in (int, float) and math.isfinite(value) for value in bounds):
+        raise ValueError("Поле operating.mixture_ratio_bounds должно содержать два конечных числа.")
+    core = table("operating.core", operating, required=False)
+    if core is not None:
+        _fields(core, "operating.core",
+                numbers="temperature_k mixture_ratio stoichiometric_ratio excess_oxidizer mass_flow_kg_s gamma")
+
+    geometry = table("geometry")
+    _fields(geometry, "geometry", booleans="conical_contraction",
+            numbers="chamber_area_ratio characteristic_length_m chamber_rounding_ratio throat_rounding_ratio exit_angle_deg")
+    if geometry["conical_contraction"]:
+        _fields(geometry, "geometry", numbers="contraction_angle_deg")
+
+    mesh = table("mesh")
+    _fields(mesh, "mesh", optional_strings="method")
+    if mesh.get("method", "relative") == "relative":
+        _fields(mesh, "mesh", integers="sections", numbers="throat_half_width_fraction throat_refinement")
+    elif mesh["method"] == "graded":
+        _fields(mesh, "mesh", integers="throat_layers", numbers="base_step_m growth_ratio")
+
+    radiation = table("radiation", required=False)
+    if radiation is not None:
+        _fields(radiation, "radiation", numbers="wall_emissivity equivalent_path_m layer_transmission head_transition_m",
+                optional_booleans="extrapolate_h2o_beta_high")
+    cooling = table("cooling", required=False)
+    if cooling is None:
+        return config
+
+    _fields(cooling, "cooling", arrays="sections",
+            numbers="wall_mm channel_height_mm rib_thickness_mm throat_min_pitch_mm max_pitch_mm")
+    for index, section in enumerate(cooling["sections"], 1):
+        field = f"cooling.sections[{index}]"
+        if not isinstance(section, dict):
+            raise ValueError(f"Элемент {field} должен быть таблицей TOML.")
+        _fields(section, field, strings="start_at name")
+
+    inlet = table("cooling.inlet", cooling, required=False)
+    if inlet is not None:
+        _fields(inlet, "cooling.inlet", strings="at", numbers="temperature_k pressure_pa")
+    flow = table("cooling.flow", cooling, required=False)
+    if flow is not None:
+        _fields(flow, "cooling.flow", numbers="rib_conductivity_w_m_k roughness_mm",
+                optional_strings="component properties_source", optional_numbers="component_flow_fraction fuel_flow_fraction")
+        table("cooling.flow.properties", flow, required=False)
+
+    layer = table("cooling.near_wall_layer", cooling, required=False)
+    thermal = table("cooling.thermal", cooling, required=False)
+    if thermal is not None:
+        _fields(thermal, "cooling.thermal", numbers="wall_conductivity_w_m_k", optional_strings="convection_model")
+        if layer is None:
+            _fields(thermal, "cooling.thermal", numbers="gas_convection_w_m2_k gas_recovery_factor")
+        else:
+            _fields(layer, "cooling.near_wall_layer", optional_numbers="b_coefficient",
+                    numbers="temperature_k cp_gas_j_kg_k cp_at_wall_j_kg_k gas_constant_j_kg_k viscosity_pa_s "
+                            "prandtl nonisobaric_factor mixture_ratio excess_oxidizer")
+    limits = table("cooling.limits", cooling, required=False)
+    if limits is not None:
+        _fields(limits, "cooling.limits",
+                numbers="coolant_max_k wall_gas_max_k wall_coolant_max_k pressure_loss_max_percent")
+    return config
