@@ -3,6 +3,7 @@
 from numbers import Integral, Real
 
 from openpyxl import Workbook
+from openpyxl.chart import Reference, ScatterChart, Series
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
@@ -34,7 +35,79 @@ def _write_sheet(book, title, headers, records):
     return sheet
 
 
-def write_cooling_workbook(path, rows, chamber_pressure_pa, *, checks=()):
+def _write_profiles(book, rows, flow, boundaries):
+    inlet_pressure = flow[0]["coolant_pressure_pa"]
+    segments = {
+        min(a["i"], b["i"]): (
+            (a["x_m"] + b["x_m"]) / 2,
+            a["coolant_friction_dp_to_next_pa"] / 1000,
+        )
+        for a, b in zip(flow, flow[1:])
+    }
+    sheet = _write_sheet(
+        book, "Профили по тракту",
+        ("Сечение", "x, м", "Зона", "T горячей стенки, К", "Накопленные потери, МПа",
+         "x середины отрезка, м", "Потери на отрезке, кПа"),
+        (
+            (row["i"], row["x_m"], row["cooling_section"], row.get("wall_gas_side_T_K"),
+             (inlet_pressure - row["coolant_pressure_pa"]) / 1e6,
+             *segments.get(row["i"], (None, None)))
+            for row in rows
+        ),
+    )
+    throat = min(rows, key=lambda row: row["D_m"])
+    markers = [("Горло", throat["x_m"])]
+    markers.extend((f"Начало секции: {name}", x) for x, name in boundaries[1:])
+    profiles = [
+        ("Накопленные потери по ходу охладителя", "МПа", 2, 5, len(rows)),
+        ("Потери на отрезках", "кПа", 6, 7, len(segments)),
+    ]
+    if "wall_gas_side_T_K" in rows[0]:
+        profiles.insert(0, ("Температура горячей стенки", "К", 2, 4, len(rows)))
+
+    marker_row = len(rows) + 4
+    for index, (title, units, x_column, y_column, count) in enumerate(profiles):
+        if not count:
+            continue
+        chart = ScatterChart()
+        chart.title = title
+        chart.x_axis.title = "x, м"
+        chart.y_axis.title = units
+        chart.width, chart.height = 24, 11
+        x_values = Reference(sheet, min_col=x_column, min_row=2, max_row=count + 1)
+        y_values = Reference(sheet, min_col=y_column, min_row=2, max_row=count + 1)
+        series = Series(y_values, x_values, title=title)
+        if x_column == 6:
+            series.marker.symbol = "circle"
+            series.marker.size = 3
+            series.graphicalProperties.line.noFill = True
+        else:
+            series.graphicalProperties.line.solidFill = "22649A"
+        chart.series.append(series)
+
+        values = [sheet.cell(row, y_column).value for row in range(2, count + 2)]
+        low, high = min(values), max(values)
+        if low == high:
+            high += 1
+        for marker_index, (name, x) in enumerate(markers):
+            sheet.cell(marker_row, 2, x)
+            sheet.cell(marker_row + 1, 2, x)
+            sheet.cell(marker_row, 3, low)
+            sheet.cell(marker_row + 1, 3, high)
+            marker_x = Reference(sheet, min_col=2, min_row=marker_row, max_row=marker_row + 1)
+            marker_y = Reference(sheet, min_col=3, min_row=marker_row, max_row=marker_row + 1)
+            marker = Series(marker_y, marker_x, title=name)
+            marker.graphicalProperties.line.solidFill = "A34A22" if marker_index == 0 else "777777"
+            marker.graphicalProperties.line.prstDash = "dash"
+            chart.series.append(marker)
+            sheet.row_dimensions[marker_row].hidden = True
+            sheet.row_dimensions[marker_row + 1].hidden = True
+            marker_row += 2
+        chart.visible_cells_only = False
+        sheet.add_chart(chart, f"I{2 + 23 * index}")
+
+
+def write_cooling_workbook(path, rows, chamber_pressure_pa, *, checks=(), boundaries=()):
     if "coolant_pressure_pa" not in rows[0]:
         raise ValueError("Для отчёта Excel нужен расчёт охладителя из блока cooling.flow.")
     book = Workbook()
@@ -124,4 +197,5 @@ def write_cooling_workbook(path, rows, chamber_pressure_pa, *, checks=()):
             cell.fill = PatternFill(
                 fill_type="solid", fgColor="FCE8E6" if check.first_exceeded is not None else "E3F3E9",
             )
+    _write_profiles(book, rows, flow, boundaries)
     book.save(path)

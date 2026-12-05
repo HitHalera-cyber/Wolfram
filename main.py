@@ -110,7 +110,7 @@ def main():
         if excel is not None:
             from sections.excel_report import write_cooling_workbook
 
-            write_cooling_workbook(excel, rows, chamber.pressure_pa, checks=checks)
+            write_cooling_workbook(excel, rows, chamber.pressure_pa, checks=checks, boundaries=boundaries)
         if plot is not None:
             save_mesh_plot(plot, contour, rows)
     except ImportError as error:
