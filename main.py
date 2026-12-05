@@ -1,7 +1,6 @@
 """Calculate the chamber and gas properties along its contour in one run."""
 
 import argparse
-import math
 import tomllib
 from pathlib import Path
 
@@ -11,6 +10,7 @@ from sections.cooling import (
     RectangularRibs, add_coolant_inlet, add_cooling_geometry, section_boundaries,
 )
 from sections.mesh_plot import save_mesh_plot
+from sections.limits import check_cooling_limits
 from sections.sections import make_sections, mesh_from_config, write_sections
 from sections.radiation import add_radiation
 from sections.thermal import add_thermal_balance
@@ -102,23 +102,12 @@ def main():
         if limits is not None:
             if thermal is None:
                 raise ValueError("Для проверки ограничений задай охлаждение и тепловой баланс.")
-            check_values = (
-                ("Температура охладителя", max(row["coolant_T_K"] for row in rows), "coolant_max_k", "К"),
-                ("Температура стенки со стороны газа", max(row["wall_gas_side_T_K"] for row in rows), "wall_gas_max_k", "К"),
-                ("Температура стенки со стороны охладителя", max(row["wall_coolant_side_T_K"] for row in rows), "wall_coolant_max_k", "К"),
-                ("Потери давления", 100 * coolant_loss / chamber.pressure_pa, "pressure_loss_max_percent", "%"),
-            )
-            for label, value, key, units in check_values:
-                limit = limits[key]
-                if not math.isfinite(limit) or limit <= 0:
-                    raise ValueError(f"В cooling.limits.{key} нужен положительный предел.")
-                if value > limit:
-                    checks.append(f"{label}: {value:.2f} {units}, выше предела {limit:g} {units}.")
+            checks = check_cooling_limits(rows, limits, chamber.pressure_pa)
         write_sections(output, rows)
         if excel is not None:
             from sections.excel_report import write_cooling_workbook
 
-            write_cooling_workbook(excel, rows, chamber.pressure_pa)
+            write_cooling_workbook(excel, rows, chamber.pressure_pa, checks=checks)
         if plot is not None:
             save_mesh_plot(plot, contour, rows)
     except ImportError as error:
@@ -161,7 +150,11 @@ def main():
             print(f"Поправка H₂O: {rows[0]['radiation_h2o_beta']:.4f}, "
                   f"линейная экстраполяция до {chamber.temperature_k:.0f} К.")
     for check in checks:
-        print(check)
+        if check.first_exceeded is not None:
+            row = check.first_exceeded
+            print(f"{check.name}: {check.maximum:.2f} {check.unit}, выше предела "
+                  f"{check.limit:g} {check.unit}. Первое превышение по ходу охладителя "
+                  f"в сечении {row['i']} (x={row['x_m']:.4f} м).")
     print(f"Таблица: {output.resolve()}")
     if excel is not None:
         print(f"Отчёт Excel: {excel.resolve()}")

@@ -34,7 +34,7 @@ def _write_sheet(book, title, headers, records):
     return sheet
 
 
-def write_cooling_workbook(path, rows, chamber_pressure_pa):
+def write_cooling_workbook(path, rows, chamber_pressure_pa, *, checks=()):
     if "coolant_pressure_pa" not in rows[0]:
         raise ValueError("Для отчёта Excel нужен расчёт охладителя из блока cooling.flow.")
     book = Workbook()
@@ -105,4 +105,23 @@ def write_cooling_workbook(path, rows, chamber_pressure_pa):
         hydraulic.merge_cells(start_row=row, start_column=1, end_row=row, end_column=4)
         hydraulic.cell(row, 1, label).font = Font(bold=True)
         hydraulic.cell(row, 5, float(value)).number_format = "0.0000"
+    if checks:
+        control = _write_sheet(
+            book, "Контроль",
+            ("Показатель", "Ед.", "Максимум", "Предел", "Сечение максимума", "x максимума, м",
+             "Первое превышение по потоку", "x превышения, м", "Результат"),
+            (
+                (check.name, check.unit, check.maximum, check.limit,
+                 check.maximum_section["i"], check.maximum_section["x_m"],
+                 check.first_exceeded["i"] if check.first_exceeded is not None else None,
+                 check.first_exceeded["x_m"] if check.first_exceeded is not None else None,
+                 "Превышено" if check.first_exceeded is not None else "В пределах")
+                for check in checks
+            ),
+        )
+        control.column_dimensions["A"].width = 45
+        for cell, check in zip(list(control.columns)[-1][1:], checks):
+            cell.fill = PatternFill(
+                fill_type="solid", fgColor="FCE8E6" if check.first_exceeded is not None else "E3F3E9",
+            )
     book.save(path)

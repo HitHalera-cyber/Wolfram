@@ -1,0 +1,38 @@
+"""Check the prescribed cooling limits from table 5.1."""
+
+import math
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class LimitCheck:
+    name: str
+    unit: str
+    maximum: float
+    limit: float
+    maximum_section: dict
+    first_exceeded: dict | None
+
+
+def check_cooling_limits(rows, limits, chamber_pressure_pa):
+    flow = sorted(rows, key=lambda row: row["coolant_flow_order"])
+    inlet_pressure = flow[0]["coolant_pressure_pa"]
+    metrics = (
+        ("Температура охладителя", "К", "coolant_max_k",
+         [row["coolant_T_K"] for row in flow]),
+        ("Температура стенки со стороны газа", "К", "wall_gas_max_k",
+         [row["wall_gas_side_T_K"] for row in flow]),
+        ("Температура стенки со стороны охладителя", "К", "wall_coolant_max_k",
+         [row["wall_coolant_side_T_K"] for row in flow]),
+        ("Накопленные потери давления", "%", "pressure_loss_max_percent",
+         [100 * (inlet_pressure - row["coolant_pressure_pa"]) / chamber_pressure_pa for row in flow]),
+    )
+    checks = []
+    for name, unit, key, values in metrics:
+        limit = limits[key]
+        if not math.isfinite(limit) or limit <= 0:
+            raise ValueError(f"В cooling.limits.{key} нужен положительный предел.")
+        maximum, maximum_section = max(zip(values, flow), key=lambda pair: pair[0])
+        first_exceeded = next((row for value, row in zip(values, flow) if value > limit), None)
+        checks.append(LimitCheck(name, unit, maximum, limit, maximum_section, first_exceeded))
+    return checks
