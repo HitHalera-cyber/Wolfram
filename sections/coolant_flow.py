@@ -32,7 +32,7 @@ def select_coolant(config, operating, total_flow, mixture_ratio):
     component = config.get("component", "fuel")
     if component not in ("fuel", "oxidizer"):
         raise ValueError('В cooling.flow.component выбери "fuel" или "oxidizer".')
-    name = operating[component]
+    name = operating[component].strip()
     fraction = config.get("component_flow_fraction", config.get("fuel_flow_fraction", 1.0))
     if type(fraction) not in (int, float) or not math.isfinite(fraction) or not 0 < fraction <= 1:
         raise ValueError("Доля расхода охладителя должна быть больше 0 и не больше 1.")

@@ -1,4 +1,7 @@
 [operating]
+# Имена карточек RocketCEA для компонентов из приложения А GRD.pdf.
+# Горючее: UDMH, A50, Ethanol, Kerosene (для Т-1), NH3, LH2, CH4.
+# Окислитель: LOX. Вода и гелий в приложении приведены как охладители.
 engine_type = "ЖРД"
 stage = "Пробный вариант"
 oxidizer = "LOX"
