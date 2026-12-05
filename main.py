@@ -130,6 +130,9 @@ def main():
               f"{coolant_outlet_temperature:.2f} К, тепловая мощность {heat / 1e6:.3f} МВт")
     if radiation is not None:
         print(f"Базовый лучистый поток в камере: {chamber_radiative_flux / 1e6:.3f} МВт/м²")
+        if rows[0]["radiation_h2o_beta_extrapolated"]:
+            print(f"Поправка H₂O: {rows[0]['radiation_h2o_beta']:.4f}, "
+                  f"линейная экстраполяция до {chamber.temperature_k:.0f} К.")
     for check in checks:
         print(check)
     print(f"Таблица: {output.resolve()}")

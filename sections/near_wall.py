@@ -1,4 +1,4 @@
-"""Convection from the prescribed near-wall gas layer, equations (4.3)–(4.4)."""
+"""Convection from the prescribed near-wall gas layer, equations (4.2)–(4.4)."""
 
 import math
 from pathlib import Path
@@ -47,45 +47,102 @@ def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity):
     s_factor = 2.065 * cp_mean * viscosity**0.15 / (gas_constant * temperature)**0.425
     q_factor = (nonisobaric * chamber.pressure_pa)**0.85 / (diameter_throat**0.15 * prandtl**0.58)
 
+    model = mode.get("convection_model", "4.4")
+    if model not in ("4.2", "4.4"):
+        raise ValueError('В cooling.thermal.convection_model укажи "4.2" или "4.4".')
+    profile_integrals = {}
+
+    def profile_functions(row, relative_wall):
+        beta_square = row["beta"]**2
+        a = 1 - beta_square / (2 * (1 + relative_wall))
+        b = 1 - 9 * beta_square / (4 * (3 + relative_wall))
+        numerator = 1 - beta_square
+        phi1 = numerator / (a**0.82 * b**0.18)
+        phi3 = numerator / (row["D_over_D_throat"]**0.2 * a**1.52 * b**0.18)
+        return phi1, phi3
+
     def evaluate(row, wall_temperature):
-        relative_wall_temperature = wall_temperature / temperature
+        relative_wall_temperature = wall_temperature / chamber.temperature_k
         b = b_curve(relative_wall_temperature) if b_curve is not None else constant_b
-        s = s_factor * (temperature - wall_temperature) / (
+        s_per_kelvin = s_factor / (
             (1 + relative_wall_temperature)**0.595 * (3 + relative_wall_temperature)**0.15
         )
-        q = b * (1 - row["beta"]**2) / row["D_over_D_throat"]**1.82 * q_factor * s
-        return b, s, q
+        delta_temperature = temperature - wall_temperature
+        profile = 1 - row["beta"]**2
+        if full:
+            phi1, _ = profile_functions(row, relative_wall_temperature)
+            # At the head the reference uses the first nonzero integral. Its
+            # singular x^-0.15 factor is integrated over the first segment below.
+            integral = profile_integrals[max(row["i"], rows[1]["i"])]
+            profile = phi1 / integral**0.15
+        alpha = b * profile * q_factor * s_per_kelvin / row["D_over_D_throat"]**1.82
+        return b, s_per_kelvin * delta_temperature, alpha, alpha * delta_temperature
 
+    # Initialize the wall field using the local profile factor.
+    full = False
+    result = _march(rows, evaluate, temperature, conductivity, mass_flow * heat_capacity)
+    if model == "4.4":
+        return result
+    full = True
+    for _ in range(50):
+        walls = [row["wall_gas_side_T_K"] for row in rows]
+        phi3 = [profile_functions(row, wall / chamber.temperature_k)[1] for row, wall in zip(rows, walls)]
+        profile_integrals[rows[0]["i"]] = 0.0
+        for index, (left, right) in enumerate(zip(rows, rows[1:])):
+            dx = (right["x_m"] - left["x_m"]) / diameter_throat
+            profile_integrals[right["i"]] = profile_integrals[left["i"]] + dx * (phi3[index] + phi3[index + 1]) / 2
+        result = _march(rows, evaluate, temperature, conductivity, mass_flow * heat_capacity, full=True)
+        if max(abs(row["wall_gas_side_T_K"] - wall) for row, wall in zip(rows, walls)) < 0.01:
+            for row in rows:
+                row["convection_phi3_integral"] = profile_integrals[row["i"]]
+            return result
+    raise ValueError("Расчёт конвекции по (4.2) не сошёлся.")
+
+
+def _march(rows, evaluate, temperature, conductivity, capacity_rate, *, full=False):
     flow = rows if rows[0]["coolant_flow_order"] == 1 else rows[::-1]
-    capacity_rate = mass_flow * heat_capacity
     inlet = flow[0]["coolant_inlet_T_K"]
     previous_row = None
-    previous_flux = total_heat = 0.0
+    previous_convection = previous_radiation = total_heat = 0.0
     coolant_temperature = inlet
 
     for row in flow:
         coolant_alpha = row["coolant_effective_alpha_W_m2_K"]
         wall_resistance = row["hot_wall_thickness_m"] / conductivity
         resistance = wall_resistance + 1 / coolant_alpha
-        factor = 0.0
+        area_per_capacity = 0.0
+        prev_weight = weight = 0.5
         if previous_row is not None:
             axial_first = previous_row if previous_row["i"] < row["i"] else row
-            factor = axial_first["wall_area_to_next_m2"] / (2 * capacity_rate)
-        base_temperature = coolant_temperature + factor * previous_flux
+            area_per_capacity = axial_first["wall_area_to_next_m2"] / capacity_rate
+            if full and axial_first is rows[0]:
+                # Integral of the linearly varying regular part times x^-0.15.
+                downstream_weight = 1 / 1.85
+                head_weight = 1 / 0.85 - downstream_weight
+                prev_weight, weight = (
+                    (head_weight, downstream_weight) if previous_row is rows[0]
+                    else (downstream_weight, head_weight)
+                )
+        convective_factor = area_per_capacity * weight
+        radiation_factor = area_per_capacity / 2
         radiation = row.get("radiative_heat_flux_W_m2", 0.0)
+        base_temperature = coolant_temperature + area_per_capacity * prev_weight * previous_convection + (
+            radiation_factor * (previous_radiation + radiation) + resistance * radiation
+        )
 
-        # Substitute the trapezoidal coolant energy balance into the wall heat balance.
         def residual(wall_temperature):
-            _, _, flux = evaluate(row, wall_temperature)
-            return wall_temperature - base_temperature - (resistance + factor) * (flux + radiation)
+            _, _, _, flux = evaluate(row, wall_temperature)
+            return wall_temperature - base_temperature - (resistance + convective_factor) * flux
 
         if base_temperature <= 0:
             raise ValueError("Тепловой баланс вышел за пределы положительных температур.")
-        low, high = sorted((base_temperature + (resistance + factor) * radiation, temperature))
+        low, high = sorted((base_temperature, temperature))
         wall = brentq(residual, low, high)
-        b, s, convective_flux = evaluate(row, wall)
+        b, s, alpha, convective_flux = evaluate(row, wall)
         flux = convective_flux + radiation
-        rise = factor * (previous_flux + flux)
+        rise = area_per_capacity * (prev_weight * previous_convection + weight * convective_flux) + (
+            radiation_factor * (previous_radiation + radiation)
+        )
         if previous_row is not None:
             heat = capacity_rate * rise
             previous_row["coolant_heat_to_next_W"] = heat
@@ -93,10 +150,10 @@ def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity):
         coolant_temperature += rise
         row.update(
             near_wall_layer_T_K=temperature, convection_B=b, convection_S=s,
-            coolant_T_K=coolant_temperature,
+            coolant_T_K=coolant_temperature, gas_alpha_W_m2_K=alpha,
             convective_heat_flux_W_m2=convective_flux, total_heat_flux_W_m2=flux, wall_gas_side_T_K=wall,
             wall_coolant_side_T_K=coolant_temperature + flux / coolant_alpha,
             coolant_heat_to_next_W="",
         )
-        previous_row, previous_flux = row, flux
+        previous_row, previous_convection, previous_radiation = row, convective_flux, radiation
     return inlet, coolant_temperature, total_heat

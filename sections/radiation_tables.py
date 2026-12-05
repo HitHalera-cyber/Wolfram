@@ -76,7 +76,7 @@ def _load_beta_table():
     return axis, curves
 
 
-def h2o_pressure_correction(temperature_k, density_kg_m3, density_path_kg_m2):
+def h2o_pressure_correction(temperature_k, density_kg_m3, density_path_kg_m2, *, extrapolate_high=False):
     """Figure 4.7c, with reciprocal density interpolation to the infinite-density limit."""
     if not math.isfinite(density_path_kg_m2) or density_path_kg_m2 <= 0:
         raise ValueError("Для рис. 4.7в произведение ρH₂O·l должно быть положительным.")
@@ -88,7 +88,10 @@ def h2o_pressure_correction(temperature_k, density_kg_m3, density_path_kg_m2):
     coordinate = math.log10(density_path_kg_m2)
     inverse_density = 1 / density_kg_m3
     x0, x1 = _bracket(axis, coordinate, "lg(ρH₂O·l)")
-    t0, t1 = _bracket(temperatures, temperature_k, "T для рис. 4.7в, К")
+    if extrapolate_high and math.isfinite(temperature_k) and temperature_k > temperatures[-1]:
+        t0, t1 = len(temperatures) - 2, len(temperatures) - 1
+    else:
+        t0, t1 = _bracket(temperatures, temperature_k, "T для рис. 4.7в, К")
     d0, d1 = _bracket(inverse_densities, inverse_density, "1/ρH₂O, м³/кг")
 
     def blend(lo, hi, fraction):
@@ -110,6 +113,9 @@ def h2o_pressure_correction(temperature_k, density_kg_m3, density_path_kg_m2):
         by_density.append(by_temperature[0] if t0 == t1 else blend(
             *by_temperature, (temperature_k - temperatures[t0]) / (temperatures[t1] - temperatures[t0])
         ))
-    if d0 == d1:
-        return by_density[0]
-    return blend(*by_density, (inverse_density - inverse_densities[d0]) / (inverse_densities[d1] - inverse_densities[d0]))
+    beta = by_density[0] if d0 == d1 else blend(
+        *by_density, (inverse_density - inverse_densities[d0]) / (inverse_densities[d1] - inverse_densities[d0])
+    )
+    if beta <= 0:
+        raise ValueError("Экстраполяция рис. 4.7в дала неположительную поправку H₂O.")
+    return beta
