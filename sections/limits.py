@@ -17,7 +17,7 @@ class LimitCheck:
     first_exceeded: dict | None
 
 
-def check_cooling_limits(rows, limits, chamber_pressure_pa):
+def check_cooling_limits(rows, limits):
     flow = sorted(rows, key=lambda row: row["coolant_flow_order"])
     inlet_pressure = flow[0]["coolant_pressure_pa"]
     metrics = (
@@ -28,7 +28,7 @@ def check_cooling_limits(rows, limits, chamber_pressure_pa):
         ("Температура стенки со стороны охладителя", "К", "wall_coolant_max_k",
          [row["wall_coolant_side_T_K"] for row in flow]),
         ("Накопленные потери давления", "%", "pressure_loss_max_percent",
-         [100 * (inlet_pressure - row["coolant_pressure_pa"]) / chamber_pressure_pa for row in flow]),
+         [100 * (inlet_pressure - row["coolant_pressure_pa"]) / inlet_pressure for row in flow]),
     )
     checks = []
     for name, unit, key, values in metrics:
