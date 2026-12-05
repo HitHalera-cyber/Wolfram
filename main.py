@@ -34,6 +34,10 @@ def main():
         plot = args.config.parent / plot_name if plot_name else None
         if plot is not None and (plot.suffix.lower() != ".png" or plot.resolve() in inputs | {output.resolve()}):
             raise ValueError("Для графика сетки укажи отдельный выходной файл .png.")
+        excel_name = config["files"].get("excel_report")
+        excel = args.config.parent / excel_name if excel_name else None
+        if excel is not None and (excel.suffix.lower() != ".xlsx" or excel.resolve() in inputs | {output.resolve()}):
+            raise ValueError("Для отчёта Excel укажи отдельный выходной файл .xlsx.")
         mesh = mesh_from_config(config["mesh"])
         try:
             from chamber import calculate_chamber
@@ -52,6 +56,8 @@ def main():
         limits = cooling.get("limits") if cooling is not None else None
         if flow_settings is not None and inlet is None:
             raise ValueError("Для расчёта течения задай условия в cooling.inlet.")
+        if excel is not None and flow_settings is None:
+            raise ValueError("Для отчёта Excel нужен расчёт охладителя из блока cooling.flow.")
         if thermal is not None and flow_settings is None:
             raise ValueError("Для теплового баланса задай свойства охладителя в cooling.flow.")
         if radiation is not None and thermal is not None and layer is None:
@@ -109,6 +115,10 @@ def main():
                 if value > limit:
                     checks.append(f"{label}: {value:.2f} {units}, выше предела {limit:g} {units}.")
         write_sections(output, rows)
+        if excel is not None:
+            from sections.excel_report import write_cooling_workbook
+
+            write_cooling_workbook(excel, rows, chamber.pressure_pa)
         if plot is not None:
             save_mesh_plot(plot, contour, rows)
     except ImportError as error:
@@ -153,6 +163,8 @@ def main():
     for check in checks:
         print(check)
     print(f"Таблица: {output.resolve()}")
+    if excel is not None:
+        print(f"Отчёт Excel: {excel.resolve()}")
     if plot is not None:
         print(f"График сетки: {plot.resolve()}")
 

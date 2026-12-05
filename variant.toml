@@ -38,6 +38,7 @@ throat_layers = 12
 [files]
 # Путь отсчитывается от папки этого конфига.
 output = "sections_variant.csv"
+excel_report = "cooling_report.xlsx"
 mesh_plot = "mesh_profile.png"
 
 [cooling]

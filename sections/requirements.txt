@@ -1,3 +1,4 @@
 rocketcea==1.2.3
 scipy>=1.10
 matplotlib>=3.7
+openpyxl>=3.1

@@ -108,6 +108,9 @@ def solve_coolant(rows, ribs, properties, settings, mass_flow, name, inlet, solv
         if previous_cp is not None and all(abs(old - new) <= 0.05 * new for old, new in zip(previous_cp, cp)):
             if all(abs(t - new_t) < 0.01 and abs(p - new_p) < 100
                    for (t, p), (new_t, new_p) in zip(states, new_states)):
+                for row, old, new in zip(rows, previous_cp, cp):
+                    row["coolant_segment_cp_change_percent"] = 100 * abs(old - new) / new
+                rows[-1]["coolant_segment_cp_change_percent"] = ""
                 return loss, thermal
         states, previous_cp = new_states, cp
     raise ValueError(f"{name}: уточнение свойств охладителя по тракту не сошлось.")
@@ -154,6 +157,8 @@ def add_coolant_flow(rows, ribs, sample, settings, mass_flow):
             coolant_density_kg_m3=density, coolant_cp_j_kg_k=specific_heat,
             coolant_viscosity_pa_s=viscosity, coolant_conductivity_w_m_k=conductivity,
             coolant_friction_dp_to_next_pa="", coolant_pressure_pa="", coolant_segment_cp_j_kg_k="",
+            coolant_segment_Re="", coolant_segment_relative_roughness="",
+            coolant_segment_Re_limit="", coolant_segment_friction_factor="",
         )
 
     flow_rows = rows if rows[0]["coolant_flow_order"] == 1 else rows[::-1]
@@ -173,6 +178,10 @@ def add_coolant_flow(rows, ribs, sample, settings, mass_flow):
         aspect = min(width, ribs.height_m) / max(width, ribs.height_m)
         relative_roughness = roughness_mm / (1000 * diameter)
         xi = friction_factor(reynolds, relative_roughness, aspect)
+        current.update(
+            coolant_segment_Re=reynolds, coolant_segment_relative_roughness=relative_roughness,
+            coolant_segment_Re_limit=560 / relative_roughness, coolant_segment_friction_factor=xi,
+        )
         loss = xi * (axial_first["ds_to_next_m"] / diameter) * (density * speed**2 / 2)
         total_loss += loss
         current["coolant_friction_dp_to_next_pa"] = loss
