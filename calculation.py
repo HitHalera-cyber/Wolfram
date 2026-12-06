@@ -1,0 +1,227 @@
+"""Run the calculation from a validated set of inputs and generate its reports."""
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from Soplo_Table import DATA_DIR, TABLE_FILENAME
+from sections.config import validate_config
+from sections.coolant_flow import select_coolant, solve_coolant
+from sections.cooling import (
+    AnnularPassage, CorrugatedInsert, RectangularRibs,
+    add_coolant_inlet, add_cooling_geometry, section_boundaries,
+)
+from sections.mesh_plot import save_mesh_plot
+from sections.limits import LimitCheck, check_cooling_limits, check_outlet_critical_temperature
+from sections.sections import make_sections, mesh_from_config, write_sections
+from sections.radiation import add_radiation
+from sections.thermal import add_thermal_balance
+
+
+if TYPE_CHECKING:
+    from chamber import ChamberResult
+
+
+@dataclass(frozen=True)
+class CoolantResult:
+    name: str
+    mass_flow_kg_s: float
+    friction_loss_pa: float
+    uses_appendix_properties: bool
+
+
+@dataclass(frozen=True)
+class ThermalResult:
+    inlet_temperature_k: float
+    outlet_temperature_k: float
+    heat_w: float
+
+
+@dataclass(frozen=True)
+class CalculationResult:
+    chamber: "ChamberResult"
+    rows: list[dict]
+    boundaries: list[tuple[float, str]]
+    passage_type: str | None
+    inlet: dict | None
+    coolant: CoolantResult | None
+    thermal: ThermalResult | None
+    chamber_radiative_flux_w_m2: float | None
+    head_note: str | None
+    checks: list[LimitCheck]
+    critical_check: LimitCheck | None
+    csv_path: Path
+    excel_path: Path | None
+    mesh_plot_path: Path | None
+
+
+def run_calculation(config, *, output_dir, config_path=None) -> CalculationResult:
+    """Calculate from a settings dictionary and write the configured CSV, XLSX and PNG.
+
+    Relative report filenames are resolved under output_dir. Pass config_path
+    when the settings came from a file, so a report cannot overwrite it.
+    Input, dependency and file errors propagate to the caller.
+    """
+    validate_config(config)
+    output_dir = Path(output_dir).resolve()
+    output = output_dir / config["files"]["output"]
+    inputs = {(DATA_DIR / TABLE_FILENAME).resolve()}
+    if config_path is not None:
+        inputs.add(Path(config_path).resolve())
+    if output.suffix.lower() != ".csv" or output.resolve() in inputs:
+        raise ValueError("Для таблицы сечений укажи отдельный выходной файл .csv.")
+    plot_name = config["files"].get("mesh_plot")
+    plot = output_dir / plot_name if plot_name else None
+    if plot is not None and (plot.suffix.lower() != ".png" or plot.resolve() in inputs | {output.resolve()}):
+        raise ValueError("Для графика сетки укажи отдельный выходной файл .png.")
+    excel_name = config["files"].get("excel_report")
+    excel = output_dir / excel_name if excel_name else None
+    if excel is not None and (excel.suffix.lower() != ".xlsx" or excel.resolve() in inputs | {output.resolve()}):
+        raise ValueError("Для отчёта Excel укажи отдельный выходной файл .xlsx.")
+    mesh = mesh_from_config(config["mesh"])
+
+    from chamber import calculate_chamber
+
+    radiation = config.get("radiation")
+    chamber = calculate_chamber(
+        config["operating"], config["geometry"], include_radiation=radiation is not None,
+    )
+    contour = chamber.contour
+    boundaries = []
+    passage_type = None
+    coolant_result = None
+    thermal_summary = None
+    chamber_radiative_flux = None
+    cooling = config.get("cooling")
+    inlet = cooling.get("inlet") if cooling is not None else None
+    flow_settings = cooling.get("flow") if cooling is not None else None
+    thermal = cooling.get("thermal") if cooling is not None else None
+    layer = cooling.get("near_wall_layer") if cooling is not None else None
+    limits = cooling.get("limits") if cooling is not None else None
+    if flow_settings is not None and inlet is None:
+        raise ValueError("Для расчёта течения задай условия в cooling.inlet.")
+    if excel is not None and flow_settings is None:
+        raise ValueError("Для отчёта Excel нужен расчёт охладителя из блока cooling.flow.")
+    if thermal is not None and flow_settings is None:
+        raise ValueError("Для теплового баланса задай свойства охладителя в cooling.flow.")
+    if radiation is not None and thermal is not None and layer is None:
+        raise ValueError("Для совместного расчёта излучения и конвекции задай cooling.near_wall_layer.")
+    if cooling is not None:
+        boundaries = section_boundaries(contour, cooling["sections"])
+        throat_diameter = 2 * min(radius for _, radius, _ in contour)
+        passage_type = cooling.get("passage_type", "rectangular")
+        if passage_type == "annular":
+            passage = AnnularPassage.from_config(cooling)
+        else:
+            passage_class = CorrugatedInsert if passage_type == "corrugated" else RectangularRibs
+            passage = passage_class.from_config(cooling, throat_diameter)
+            contour = passage.mark_pitch_transitions(contour)
+    rows = make_sections(
+        contour, None, None, chamber.temperature_k, chamber.pressure_pa,
+        chamber.gamma, chamber.gas_constant, mesh=mesh,
+    )
+    if radiation is not None:
+        chamber_radiative_flux = add_radiation(rows, radiation, chamber)
+    if cooling is not None:
+        add_cooling_geometry(rows, passage, boundaries)
+    if inlet is not None:
+        add_coolant_inlet(rows, inlet)
+    if flow_settings is not None:
+        coolant_name, coolant_flow, coolant_properties = select_coolant(
+            flow_settings, config["operating"], chamber.mass_flow_kg_s, chamber.mixture_ratio,
+        )
+
+        def solve_thermal(heat_capacity):
+            if thermal is None:
+                return None
+            if layer is not None:
+                from sections.near_wall import add_layer_balance
+
+                return add_layer_balance(rows, thermal, layer, chamber, coolant_flow, heat_capacity)
+            return add_thermal_balance(rows, thermal, coolant_flow, heat_capacity, chamber.temperature_k)
+
+        coolant_loss, thermal_result = solve_coolant(
+            rows, passage, coolant_properties, flow_settings, coolant_flow, coolant_name, inlet, solve_thermal,
+        )
+        for row in rows:
+            row["coolant_name"] = coolant_name
+        coolant_result = CoolantResult(
+            coolant_name, coolant_flow, coolant_loss, coolant_properties is None,
+        )
+        if thermal_result is not None:
+            thermal_summary = ThermalResult(*thermal_result)
+    checks = []
+    critical_check = None
+    if limits is not None:
+        if thermal is None:
+            raise ValueError("Для проверки ограничений задай охлаждение и тепловой баланс.")
+        checks = check_cooling_limits(rows, limits, chamber.pressure_pa)
+    if thermal is not None:
+        critical_check = check_outlet_critical_temperature(rows)
+        checks.append(critical_check)
+    method_notes = [
+        ("Гидравлика", "§5.2 учитывает трение. Предел табл. 5.1 относится к давлению в камере."),
+    ]
+    if cooling is not None and passage_type == "corrugated":
+        method_notes.extend((
+            ("Гофрированная проставка", "Продольные каналы. Шаг ребра равен половине шага волны. "
+             "Поперечный угол гофра задаёт форму плеча. Для наружной стенки принято ξр = 1."),
+            ("Гидравлика гофра", "Для поправки на форму канала используется прямоугольник той же площади "
+             "и высоты. Проходная площадь и гидравлический диаметр взяты из геометрии гофра."),
+        ))
+    if cooling is not None and passage_type == "annular":
+        method_notes.append((
+            "Гладкий кольцевой тракт",
+            "Геометрия по стр. 48, коэффициент оребрения ηр = 1. "
+            "Коэффициент формы канала для расчёта трения ω = 1,5 по стр. 55.",
+        ))
+    if thermal is not None:
+        property_note = (
+            "Свойства охладителя уточняются по расчётной температуре и табличному давлению."
+            if coolant_properties is None else "Свойства охладителя заданы постоянными."
+        )
+        method_notes.append((
+            "Тепловой баланс",
+            f"Для однослойной стенки напрямую решается равенство потоков. {property_note}",
+        ))
+    head_note = None
+    if "convection_phi3_integral" in rows[0]:
+        inlet_integral = rows[0]["convection_phi3_integral"]
+        if inlet_integral == 0:
+            head_note = (
+                "Формула (4.2) с нулевым начальным интегралом имеет особенность у головки. "
+                "Расчётная температура и результат проверки предела вблизи головки зависят от сетки."
+            )
+        else:
+            head_note = f"Формула (4.2) использует заданный начальный интеграл Φ₃ = {inlet_integral:g}."
+        method_notes.append(("Конвекция", head_note))
+    elif thermal is not None and layer is not None:
+        method_notes.append(("Конвекция", "Используется местная модель по формуле (4.4)."))
+    if rows[0].get("convection_B_extrapolated"):
+        method_notes.append(("Рис. 4.4", f"Коэффициент B экстраполирован при k = {chamber.gamma:g}."))
+    if radiation is not None:
+        method_notes.append(("Излучение", "Формулы (4.5)–(4.6). "
+                             f"Длина луча {radiation['equivalent_path_m']:g} м и "
+                             f"пропускание слоя {radiation['layer_transmission']:g} заданы в конфигурации."))
+        if rows[0]["radiation_h2o_beta_extrapolated"]:
+            method_notes.append(("Рис. 4.7в", "Поправка H₂O линейно экстраполирована "
+                                 f"с 2000 и 3000 К до {chamber.temperature_k:g} К."))
+    write_sections(output, rows)
+    if excel is not None:
+        from sections.excel_report import write_cooling_workbook
+
+        write_cooling_workbook(
+            excel, rows, chamber.pressure_pa, checks=checks, boundaries=boundaries,
+            method_notes=method_notes,
+        )
+    if plot is not None:
+        save_mesh_plot(plot, contour, rows, boundaries=boundaries, inlet=inlet)
+
+    return CalculationResult(
+        chamber=chamber, rows=rows, boundaries=boundaries, passage_type=passage_type,
+        inlet=inlet.copy() if inlet is not None else None, coolant=coolant_result, thermal=thermal_summary,
+        chamber_radiative_flux_w_m2=chamber_radiative_flux, head_note=head_note,
+        checks=checks, critical_check=critical_check, csv_path=output.resolve(),
+        excel_path=excel.resolve() if excel is not None else None,
+        mesh_plot_path=plot.resolve() if plot is not None else None,
+    )

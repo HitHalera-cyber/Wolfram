@@ -32,7 +32,12 @@ def _fields(table, path, *, numbers="", strings="", integers="", booleans="", ar
 
 def read_config(path):
     with path.open("rb") as stream:
-        config = tomllib.load(stream)
+        return validate_config(tomllib.load(stream))
+
+
+def validate_config(config):
+    if not isinstance(config, dict):
+        raise ValueError("Настройки расчёта должны быть словарём.")
 
     def table(name, parent=None, *, required=True):
         container = config if parent is None else parent
