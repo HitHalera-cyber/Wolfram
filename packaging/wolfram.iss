@@ -1,5 +1,5 @@
 #define AppName "Wolfram"
-#define AppVersion "0.1.0"
+#define AppVersion "0.1.1"
 #ifndef AppFiles
   #define AppFiles "..\dist\Wolfram"
 #endif
@@ -27,6 +27,10 @@ WizardStyle=modern
 [Languages]
 Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[InstallDelete]
+; The frozen libraries belong to the application. User variants are stored outside this directory.
+Type: filesandordirs; Name: "{app}\_internal"
 
 [Files]
 Source: "{#AppFiles}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs

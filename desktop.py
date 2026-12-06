@@ -16,7 +16,6 @@ from tkinter import filedialog, messagebox, ttk
 
 import tomlkit
 
-from calculation import run_calculation
 from sections.config import validate_config
 
 DEFAULT_CONFIG = Path(__file__).with_name("variant.toml").resolve()
@@ -175,6 +174,24 @@ def table_at(document, path):
             return None
         table = table[part]
     return table
+
+
+def run_desktop_calculation(config, *, output_dir, config_path):
+    # Load the native calculation libraries only after the window can report failures.
+    from calculation import run_calculation
+
+    return run_calculation(config, output_dir=output_dir, config_path=config_path)
+
+
+def write_calculation_error():
+    directory = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Wolfram"
+    path = directory / "calculation-error.log"
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        path.write_text(traceback.format_exc(), encoding="utf-8")
+    except OSError:
+        return None
+    return path
 
 
 def load_variant(path):
@@ -507,7 +524,9 @@ class DesktopApp:
         self.clear_results()
         self.set_running(True)
         self.status.set("Выполняется расчёт…")
-        self.job = self.executor.submit(run_calculation, config, output_dir=folder, config_path=self.source_path)
+        self.job = self.executor.submit(
+            run_desktop_calculation, config, output_dir=folder, config_path=self.source_path,
+        )
         self.root.after(70, self.poll_calculation)
 
     def set_running(self, running):
@@ -521,6 +540,11 @@ class DesktopApp:
         self.set_running(False)
         try:
             result = self.job.result()
+        except ImportError as error:
+            path = write_calculation_error()
+            detail = f" Полный журнал: {path}" if path is not None else f" {error}"
+            self.show_error(f"Не загрузилась библиотека расчёта.{detail}")
+            return
         except Exception as error:
             self.show_error(error)
             return
@@ -604,14 +628,23 @@ def verify_packaged_app(directory):
         source = directory / "variant.toml"
         save_variant(load_variant(DEFAULT_CONFIG), source)
         app = DesktopApp(root, source)
-        result = run_calculation(app.draft().unwrap(), output_dir=directory, config_path=source)
+        result = run_desktop_calculation(app.draft().unwrap(), output_dir=directory, config_path=source)
         app.show_results(result)
+        from numpy import __version__ as numpy_version
+        from numpy._core._multiarray_umath import __cpu_baseline__
+
+        if sys.platform == "win32" and set(__cpu_baseline__) - {"SSE", "SSE2", "SSE3"}:
+            raise RuntimeError(f"NumPy requires a newer CPU baseline: {__cpu_baseline__}")
         for report in (result.csv_path, result.excel_path, result.mesh_plot_path):
             if report is None or not report.is_file() or report.stat().st_size == 0:
                 raise RuntimeError(f"Missing report: {report}")
         if len(result.rows) != 261 or result.thermal is None or len(result.checks) != 5:
             raise RuntimeError("The bundled sample did not return the expected sections and checks.")
-        log.write_text(f"PASS: {len(result.rows)} sections, CSV, XLSX and PNG generated.\n", encoding="utf-8")
+        log.write_text(
+            f"PASS: {len(result.rows)} sections, CSV, XLSX and PNG generated.\n"
+            f"NumPy {numpy_version}, CPU baseline: {', '.join(__cpu_baseline__)}\n",
+            encoding="utf-8",
+        )
         return 0
     except Exception:
         log.write_text(traceback.format_exc(), encoding="utf-8")

@@ -1,0 +1,4 @@
+# NumPy 2.4 raised the default x86 CPU baseline to x86-64-v2.
+# Keep the installer usable on processors without SSE4.2 and POPCNT.
+numpy==2.3.5
+scipy==1.17.0
