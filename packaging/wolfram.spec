@@ -18,6 +18,7 @@ analysis = Analysis(
     [str(root / "desktop.py")],
     pathex=[str(root)],
     datas=datas,
+    hiddenimports=["PIL._tkinter_finder", "PIL._imagingtk"],
     hooksconfig={"matplotlib": {"backends": ["Agg", "TkAgg"]}},
 )
 if sys.platform == "win32":
