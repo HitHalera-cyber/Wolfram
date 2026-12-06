@@ -333,6 +333,9 @@ class DesktopApp:
         ttk.Entry(destination, textvariable=self.folder).pack(side="left", fill="x", expand=True, padx=8)
         ttk.Button(destination, text="Выбрать…", command=self.choose_folder).pack(side="right")
 
+        ttk.Label(self.root, textvariable=self.status, padding=(24, 8), wraplength=850).pack(
+            side="bottom", fill="x",
+        )
         self.notebook = ttk.Notebook(self.root)
         self.notebook.pack(fill="both", expand=True, padx=22)
         for label, groups in FORM:
@@ -356,7 +359,6 @@ class DesktopApp:
         self.results = ttk.Frame(self.notebook, padding=16)
         self.notebook.add(self.results, text="Результаты")
         self.build_results()
-        ttk.Label(self.root, textvariable=self.status, padding=(24, 8), wraplength=850).pack(fill="x")
 
     def build_results(self):
         cards = ttk.Frame(self.results)
@@ -408,7 +410,7 @@ class DesktopApp:
             canvas.pack(side="left", fill="both", expand=True)
             canvas.configure(yscrollcommand=scrollbar.set)
             form = ttk.Frame(canvas, padding=(12, 14, 12, 12))
-            form.columnconfigure((0, 1), weight=1, uniform="groups")
+            form.columnconfigure(0 if one_column else (0, 1), weight=1, uniform="groups")
             window = canvas.create_window((0, 0), window=form, anchor="nw")
             form.bind("<Configure>", lambda event, view=canvas: view.configure(scrollregion=view.bbox("all")))
             canvas.bind("<Configure>", lambda event, view=canvas, item=window:
