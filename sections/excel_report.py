@@ -47,11 +47,17 @@ def _write_profiles(book, rows, flow, boundaries):
     sheet = _write_sheet(
         book, "Профили по тракту",
         ("Сечение", "x, м", "Зона", "T горячей стенки, К", "Накопленные потери, МПа",
-         "x середины отрезка, м", "Потери на отрезке, кПа"),
+         "x середины отрезка, м", "Потери на отрезке, кПа", "T стенки со стороны охладителя, К",
+         "T охладителя, К", "q конвекции, МВт/м²", "q излучения, МВт/м²", "q суммарный, МВт/м²"),
         (
             (row["i"], row["x_m"], row["cooling_section"], row.get("wall_gas_side_T_K"),
              (inlet_pressure - row["coolant_pressure_pa"]) / 1e6,
-             *segments.get(row["i"], (None, None)))
+             *segments.get(row["i"], (None, None)), row.get("wall_coolant_side_T_K"),
+             row.get("coolant_T_K"), *(
+                 row[key] / 1e6 if key in row else None
+                 for key in ("convective_heat_flux_W_m2", "radiative_heat_flux_W_m2")
+             ), row.get("total_heat_flux_W_m2", row.get("convective_heat_flux_W_m2", 0)) / 1e6
+             if "convective_heat_flux_W_m2" in row else None)
             for row in rows
         ),
     )
@@ -59,14 +65,22 @@ def _write_profiles(book, rows, flow, boundaries):
     markers = [("Горло", throat["x_m"])]
     markers.extend((f"Начало секции: {name}", x) for x, name in boundaries[1:])
     profiles = [
-        ("Накопленные потери по ходу охладителя", "МПа", 2, 5, len(rows)),
-        ("Потери на отрезках", "кПа", 6, 7, len(segments)),
+        ("Накопленные потери по ходу охладителя", "МПа", 2, (("Накопленные потери", 5),)),
+        ("Потери на отрезках", "кПа", 6, (("Потери на отрезке", 7),)),
     ]
     if "wall_gas_side_T_K" in rows[0]:
-        profiles.insert(0, ("Температура горячей стенки", "К", 2, 4, len(rows)))
+        heat_fluxes = [("Конвекция", 10), ("Суммарный поток", 12)]
+        if "radiative_heat_flux_W_m2" in rows[0]:
+            heat_fluxes.insert(1, ("Излучение", 11))
+        profiles[:0] = [
+            ("Температуры по тракту · рис. 5.5", "К", 2,
+             (("Горячая стенка", 4), ("Стенка со стороны охладителя", 8), ("Охладитель", 9))),
+            ("Тепловые потоки · рис. 5.6", "МВт/м²", 2, heat_fluxes),
+        ]
 
     marker_row = len(rows) + 4
-    for index, (title, units, x_column, y_column, count) in enumerate(profiles):
+    for index, (title, units, x_column, series_columns) in enumerate(profiles):
+        count = len(segments) if x_column == 6 else len(rows)
         if not count:
             continue
         chart = ScatterChart()
@@ -75,17 +89,18 @@ def _write_profiles(book, rows, flow, boundaries):
         chart.y_axis.title = units
         chart.width, chart.height = 24, 11
         x_values = Reference(sheet, min_col=x_column, min_row=2, max_row=count + 1)
-        y_values = Reference(sheet, min_col=y_column, min_row=2, max_row=count + 1)
-        series = Series(y_values, x_values, title=title)
-        if x_column == 6:
-            series.marker.symbol = "circle"
-            series.marker.size = 3
-            series.graphicalProperties.line.noFill = True
-        else:
-            series.graphicalProperties.line.solidFill = "22649A"
-        chart.series.append(series)
-
-        values = [sheet.cell(row, y_column).value for row in range(2, count + 2)]
+        values = []
+        for (name, y_column), color in zip(series_columns, ("22649A", "B54F20", "2C7A58")):
+            y_values = Reference(sheet, min_col=y_column, min_row=2, max_row=count + 1)
+            series = Series(y_values, x_values, title=name)
+            if x_column == 6:
+                series.marker.symbol = "circle"
+                series.marker.size = 3
+                series.graphicalProperties.line.noFill = True
+            else:
+                series.graphicalProperties.line.solidFill = color
+            chart.series.append(series)
+            values.extend(sheet.cell(row, y_column).value for row in range(2, count + 2))
         low, high = min(values), max(values)
         if low == high:
             high += 1
@@ -104,16 +119,42 @@ def _write_profiles(book, rows, flow, boundaries):
             sheet.row_dimensions[marker_row + 1].hidden = True
             marker_row += 2
         chart.visible_cells_only = False
-        sheet.add_chart(chart, f"I{2 + 23 * index}")
+        sheet.add_chart(chart, f"N{2 + 23 * index}")
 
 
-def write_cooling_workbook(path, rows, chamber_pressure_pa, *, checks=(), boundaries=()):
+def write_cooling_workbook(path, rows, chamber_pressure_pa, *, checks=(), boundaries=(), method_notes=()):
     if "coolant_pressure_pa" not in rows[0]:
         raise ValueError("Для отчёта Excel нужен расчёт охладителя из блока cooling.flow.")
     book = Workbook()
     book.remove(book.active)
     flow = sorted(rows, key=lambda row: row["coolant_flow_order"])
     section_labels = ("Сечение", "x, м", "Зона")
+    if method_notes:
+        notes = _write_sheet(book, "Методика", ("Пункт", "Принятая модель и условия"), method_notes)
+        notes.column_dimensions["A"].width = 28
+        notes.column_dimensions["B"].width = 105
+        for row in notes.iter_rows(min_row=2):
+            row[1].alignment = Alignment(wrap_text=True, vertical="center")
+            notes.row_dimensions[row[1].row].height = 42
+
+    for title, columns in (
+        ("5.2 Геометрия камеры", (
+            ("D, м", "D_m"), ("D/Dкр", "D_over_D_throat"), ("F, м²", "F_m2"),
+            ("F/Fкр", "F_over_F_throat"), ("Δx, м", "dx_to_next_m"),
+            ("Δs, м", "ds_to_next_m"), ("ΔF стенки, м²", "wall_area_to_next_m2"),
+        )),
+        ("5.3 Лучистый поток", (("q излучения, Вт/м²", "radiative_heat_flux_W_m2"),)),
+        ("5.4 Геометрия тракта", (
+            ("Число рёбер", "rib_count"), ("Шаг по окружности, м", "rib_pitch_m"),
+            ("Шаг по нормали, м", "rib_pitch_m"), ("Площадь прохода, м²", "coolant_flow_area_m2"),
+            ("Гидравлический диаметр, м", "coolant_hydraulic_D_m"), ("Ширина канала, м", "channel_width_m"),
+        )),
+    ):
+        if columns[0][1] in rows[0]:
+            _write_sheet(book, title, section_labels + ("Точка контура",) + tuple(label for label, _ in columns),
+                         ((row["i"], row["x_m"], row["cooling_section"], row["point"],
+                           *(row[key] for _, key in columns)) for row in rows))
+
     transfer_columns = (
         ("T охладителя, К", "coolant_T_K"),
         ("Сходимость cp участка, %", "coolant_segment_cp_change_percent"),
@@ -121,6 +162,9 @@ def write_cooling_workbook(path, rows, chamber_pressure_pa, *, checks=(), bounda
         ("cp до следующего x, Дж/(кг·К)", "coolant_segment_cp_j_kg_k"),
         ("ρu, кг/(м²·с)", "coolant_mass_flux_kg_m2_s"),
         ("u, м/с", "coolant_speed_m_s"),
+        ("ρ, кг/м³", "coolant_density_kg_m3"),
+        ("μ, Па·с", "coolant_viscosity_pa_s"),
+        ("λ, Вт/(м·К)", "coolant_conductivity_w_m_k"),
         ("K охладителя, СИ", "coolant_cooling_capacity"),
         ("α охладителя, Вт/(м²·К)", "coolant_alpha_W_m2_K"),
         ("КПД ребра E", "coolant_rib_efficiency"),

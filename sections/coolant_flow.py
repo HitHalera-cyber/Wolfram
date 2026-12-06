@@ -39,7 +39,7 @@ def friction_factor(reynolds, relative_roughness, aspect):
     shape = fa + (fb - fa) * (aspect - a) / (b - a)
     if reynolds < 3500:
         return 64 * shape / reynolds
-    if not 0.0001 <= relative_roughness <= 0.06001:
+    if not 0.0001 <= relative_roughness <= 0.6001:
         raise ValueError("Относительная шероховатость вне диапазона формул на стр. 55.")
     if reynolds >= 560 / relative_roughness:
         return shape / (2 * math.log10(3.7 / relative_roughness))**2

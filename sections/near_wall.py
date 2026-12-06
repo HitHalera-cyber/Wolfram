@@ -54,6 +54,9 @@ def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity):
     model = mode.get("convection_model", "4.4")
     if model not in ("4.2", "4.4"):
         raise ValueError('В cooling.thermal.convection_model укажи "4.2" или "4.4".')
+    inlet_integral = float(mode.get("convection_inlet_integral", 0.0))
+    if not math.isfinite(inlet_integral) or inlet_integral < 0:
+        raise ValueError("В cooling.thermal.convection_inlet_integral нужно неотрицательное число.")
     profile_integrals = {}
 
     def profile_functions(row, relative_wall):
@@ -75,9 +78,10 @@ def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity):
         profile = 1 - row["beta"]**2
         if full:
             phi1, _ = profile_functions(row, relative_wall_temperature)
-            # At the head the reference uses the first nonzero integral. Its
-            # singular x^-0.15 factor is integrated over the first segment below.
-            integral = profile_integrals[max(row["i"], rows[1]["i"])]
+            integral = profile_integrals[row["i"]]
+            if integral == 0:
+                # The head sample is a proxy for the first segment's singular quadrature.
+                integral = profile_integrals[rows[1]["i"]]
             profile = phi1 / integral**0.15
         alpha = b * profile * q_factor * s_per_kelvin / row["D_over_D_throat"]**1.82
         return b, s_per_kelvin * delta_temperature, alpha, alpha * delta_temperature
@@ -95,11 +99,11 @@ def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity):
     for _ in range(50):
         walls = [row["wall_gas_side_T_K"] for row in rows]
         phi3 = [profile_functions(row, wall / chamber.temperature_k)[1] for row, wall in zip(rows, walls)]
-        profile_integrals[rows[0]["i"]] = 0.0
+        profile_integrals[rows[0]["i"]] = inlet_integral
         for index, (left, right) in enumerate(zip(rows, rows[1:])):
             dx = (right["x_m"] - left["x_m"]) / diameter_throat
             profile_integrals[right["i"]] = profile_integrals[left["i"]] + dx * (phi3[index] + phi3[index + 1]) / 2
-        result = _march(rows, evaluate, temperature, conductivity, mass_flow, heat_capacity, full=True)
+        result = _march(rows, evaluate, temperature, conductivity, mass_flow, heat_capacity, singular_head=(inlet_integral == 0))
         if max(abs(row["wall_gas_side_T_K"] - wall) for row, wall in zip(rows, walls)) < 0.01:
             for row in rows:
                 row["convection_phi3_integral"] = profile_integrals[row["i"]]
@@ -107,7 +111,7 @@ def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity):
     raise ValueError("Расчёт конвекции по (4.2) не сошёлся.")
 
 
-def _march(rows, evaluate, temperature, conductivity, mass_flow, heat_capacity, *, full=False):
+def _march(rows, evaluate, temperature, conductivity, mass_flow, heat_capacity, *, singular_head=False):
     flow = rows if rows[0]["coolant_flow_order"] == 1 else rows[::-1]
     inlet = flow[0]["coolant_inlet_T_K"]
     previous_row = None
@@ -124,7 +128,7 @@ def _march(rows, evaluate, temperature, conductivity, mass_flow, heat_capacity, 
             axial_first = previous_row if previous_row["i"] < row["i"] else row
             capacity_rate = mass_flow * axial_first.get("coolant_segment_cp_j_kg_k", heat_capacity)
             area_per_capacity = axial_first["wall_area_to_next_m2"] / capacity_rate
-            if full and axial_first is rows[0]:
+            if singular_head and axial_first is rows[0]:
                 # Integral of the linearly varying regular part times x^-0.15.
                 downstream_weight = 1 / 1.85
                 head_weight = 1 / 0.85 - downstream_weight

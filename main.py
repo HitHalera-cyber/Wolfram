@@ -106,13 +106,51 @@ def main():
         if thermal is not None:
             critical_check = check_outlet_critical_temperature(rows)
             checks.append(critical_check)
+        method_notes = [
+            ("Гидравлика", "§5.2 учитывает трение. Предел табл. 5.1 относится к давлению в камере."),
+        ]
+        if thermal is not None:
+            property_note = (
+                "Свойства охладителя уточняются по расчётной температуре и табличному давлению."
+                if coolant_properties is None else "Свойства охладителя заданы постоянными."
+            )
+            method_notes.append((
+                "Тепловой баланс",
+                f"Для однослойной стенки напрямую решается равенство потоков. {property_note}",
+            ))
+        head_note = None
+        if "convection_phi3_integral" in rows[0]:
+            inlet_integral = rows[0]["convection_phi3_integral"]
+            if inlet_integral == 0:
+                head_note = (
+                    "Формула (4.2) с нулевым начальным интегралом имеет особенность у головки. "
+                    "Расчётная температура и результат проверки предела вблизи головки зависят от сетки."
+                )
+            else:
+                head_note = f"Формула (4.2) использует заданный начальный интеграл Φ₃ = {inlet_integral:g}."
+            method_notes.append(("Конвекция", head_note))
+        elif thermal is not None and layer is not None:
+            method_notes.append(("Конвекция", "Используется местная модель по формуле (4.4)."))
+        if rows[0].get("convection_B_extrapolated"):
+            method_notes.append(("Рис. 4.4", f"Коэффициент B экстраполирован при k = {chamber.gamma:g}."))
+        if radiation is not None:
+            method_notes.append(("Излучение", "Формулы (4.5)–(4.6). "
+                                 f"Длина луча {radiation['equivalent_path_m']:g} м и "
+                                 f"пропускание слоя {radiation['layer_transmission']:g} заданы в конфигурации."))
+            if rows[0]["radiation_h2o_beta_extrapolated"]:
+                method_notes.append(("Рис. 4.7в", "Поправка H₂O линейно экстраполирована "
+                                     f"с 2000 и 3000 К до {chamber.temperature_k:g} К."))
         write_sections(output, rows)
         if excel is not None:
             from sections.excel_report import write_cooling_workbook
 
-            write_cooling_workbook(excel, rows, chamber.pressure_pa, checks=checks, boundaries=boundaries)
+            write_cooling_workbook(
+                excel, rows, chamber.pressure_pa, checks=checks, boundaries=boundaries,
+                method_notes=method_notes,
+            )
         if plot is not None:
-            save_mesh_plot(plot, contour, rows)
+            save_mesh_plot(plot, contour, rows, boundaries=boundaries if cooling is not None else (),
+                           inlet=inlet)
     except ImportError as error:
         parser.error(f"Установи зависимости: python -m pip install -r sections/requirements.txt. {error}")
     except tomllib.TOMLDecodeError as error:
@@ -150,6 +188,8 @@ def main():
               f"{coolant_outlet_temperature:.2f} К, тепловая мощность {heat / 1e6:.3f} МВт")
         if rows[0].get("convection_B_extrapolated"):
             print(f"Коэффициент B: линейная экстраполяция рис. 4.4 для k={chamber.gamma:.4f}.")
+    if head_note is not None:
+        print(head_note)
     if radiation is not None:
         print(f"Базовый лучистый поток в камере: {chamber_radiative_flux / 1e6:.3f} МВт/м²")
         if rows[0]["radiation_h2o_beta_extrapolated"]:

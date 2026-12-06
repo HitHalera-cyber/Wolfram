@@ -99,7 +99,8 @@ def read_config(path):
     layer = table("cooling.near_wall_layer", cooling, required=False)
     thermal = table("cooling.thermal", cooling, required=False)
     if thermal is not None:
-        _fields(thermal, "cooling.thermal", numbers="wall_conductivity_w_m_k", optional_strings="convection_model")
+        _fields(thermal, "cooling.thermal", numbers="wall_conductivity_w_m_k", optional_strings="convection_model",
+                optional_numbers="convection_inlet_integral")
         if layer is None:
             _fields(thermal, "cooling.thermal", numbers="gas_convection_w_m2_k gas_recovery_factor")
         else:
