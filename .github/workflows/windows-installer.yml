@@ -54,6 +54,9 @@ jobs:
           $installation = Start-Process $setup -Wait -PassThru -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$installDir`""
           if ($installation.ExitCode -ne 0) { throw "Installer exit code: $($installation.ExitCode)" }
           if (Test-Path (Join-Path $oldInternal "old-runtime.txt")) { throw "Stale package files survived upgrade" }
+          if (Get-ChildItem $oldInternal -File -Recurse | Where-Object { $_.Name -eq "ucrtbase.dll" -or $_.Name -like "api-ms-win-crt-*.dll" }) {
+            throw "A copy of the build host UCRT was installed"
+          }
           $originalPath = $env:PATH
           try {
             $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"

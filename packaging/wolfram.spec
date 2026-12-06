@@ -1,4 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
+import sys
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_data_files
@@ -19,6 +20,14 @@ analysis = Analysis(
     datas=datas,
     hooksconfig={"matplotlib": {"backends": ["Agg"]}},
 )
+if sys.platform == "win32":
+    # Windows 10 and 11 supply their own UCRT. Keep the separately redistributable
+    # MSVC runtime, but avoid shipping the build host's OS runtime DLLs.
+    analysis.binaries = [
+        item for item in analysis.binaries
+        if Path(item[0]).name.lower() != "ucrtbase.dll"
+        and not Path(item[0]).name.lower().startswith("api-ms-win-crt-")
+    ]
 pyz = PYZ(analysis.pure)
 exe = EXE(
     pyz, analysis.scripts, [], exclude_binaries=True, name="Wolfram",
