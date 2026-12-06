@@ -151,6 +151,8 @@ def find_nozzle_params(
     two_beta_a: float,
     folder: Union[str, Path] = DATA_DIR,
     filename: str = TABLE_FILENAME,
+    *,
+    extrapolate_k: bool = False,
 ) -> Tuple[float, float]:
     """
     Находит (beta_m, x_a) с тройной линейной интерполяцией по D_a, 2*beta_a и k.
@@ -161,6 +163,7 @@ def find_nozzle_params(
       - two_beta_a : угол конусности на срезе 2*beta_a, град (0 ... 26)
       - folder     : папка с CSV-файлом
       - filename   : имя CSV-файла
+      - extrapolate_k : разрешает продолжить две крайние строки по k
 
     Возвращает:
       - beta_m     : угол наклона вектора скорости в точке M, рад
@@ -170,7 +173,14 @@ def find_nozzle_params(
     tables = load_nozzle_tables(filepath)
 
     k_values = sorted(tables.keys())
-    k1, k2 = _find_bracket(k_values, k, "k")
+    if not math.isfinite(k) or k <= 1:
+        raise ValueError("Для построения сопла нужен конечный показатель адиабаты k > 1.")
+    if extrapolate_k and len(k_values) > 1 and k < k_values[0]:
+        k1, k2 = k_values[:2]
+    elif extrapolate_k and len(k_values) > 1 and k > k_values[-1]:
+        k1, k2 = k_values[-2:]
+    else:
+        k1, k2 = _find_bracket(k_values, k, "k")
 
     if k1 == k2:
         return _interp_for_k(tables[k1], D_a, two_beta_a, k1)

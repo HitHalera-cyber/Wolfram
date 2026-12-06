@@ -769,10 +769,13 @@ class DesktopApp:
             self.show_error(error)
             return
         if self.preview_job:
-            self.status.set(f"Геометрия построена · {len(result.rows)} сечений")
+            self.status.set(result.chamber.nozzle_note or f"Геометрия построена · {len(result.rows)} сечений")
             return
         self.show_results(result)
-        self.status.set(f"Расчёт завершён · {result.csv_path.parent}")
+        if result.coolant_supply_insufficient:
+            self.status.set("Давления подачи недостаточно для заданного расхода охладителя.")
+        else:
+            self.status.set(result.chamber.nozzle_note or f"Расчёт завершён · {result.csv_path.parent}")
         self.notebook.select(self.results)
 
     def clear_results(self):

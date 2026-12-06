@@ -59,6 +59,11 @@ class CalculationResult(CalculationGeometry):
     excel_path: Path | None
     mesh_plot_path: Path | None
 
+    @property
+    def coolant_supply_insufficient(self):
+        return (self.coolant is not None
+                and self.coolant.friction_loss_pa >= self.inlet["pressure_pa"])
+
 
 def _calculate_geometry(config, *, include_radiation=False):
     mesh = mesh_from_config(config["mesh"])
@@ -186,6 +191,8 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
     method_notes = [
         ("Гидравлика", "§5.2 учитывает трение. Предел табл. 5.1 относится к давлению в камере."),
     ]
+    if chamber.nozzle_note:
+        method_notes.append(("Профиль сопла", chamber.nozzle_note))
     if custom_coolant and thermal is not None:
         method_notes.append((
             "Критическая температура охладителя",

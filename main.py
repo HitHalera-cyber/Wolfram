@@ -39,6 +39,8 @@ def _print_result(result: CalculationResult):
     print(f"Ядро потока: T₀={chamber.temperature_k:.2f} К, k={chamber.gamma:.4f}, "
           f"R={chamber.gas_constant:.2f} Дж/(кг·К)")
     print(f"Диаметры горла и среза: {throat['D_m']:.4f} м и {rows[-1]['D_m']:.4f} м")
+    if chamber.nozzle_note:
+        print(chamber.nozzle_note)
     print(f"Записано сечений: {len(rows)}")
     if result.passage_type is not None:
         if result.passage_type == "corrugated":
@@ -60,7 +62,7 @@ def _print_result(result: CalculationResult):
         print(f"Потери на трение: {coolant.friction_loss_pa / 1e6:.3f} МПа "
               f"({100 * coolant.friction_loss_pa / chamber.pressure_pa:.2f}% от давления в камере, "
               f"{100 * coolant.friction_loss_pa / inlet['pressure_pa']:.2f}% от давления подачи)")
-        if coolant.friction_loss_pa >= inlet["pressure_pa"]:
+        if result.coolant_supply_insufficient:
             print("Заданного давления подачи недостаточно для расчётного расхода.")
     if result.thermal is not None:
         thermal = result.thermal

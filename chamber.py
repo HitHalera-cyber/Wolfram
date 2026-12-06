@@ -7,7 +7,7 @@ from scipy.integrate import quad
 from scipy.interpolate import CubicHermiteSpline
 from scipy.optimize import minimize_scalar
 
-from Soplo_Table import find_nozzle_params
+from Soplo_Table import DATA_DIR, TABLE_FILENAME, find_nozzle_params, load_nozzle_tables
 from sections.cea_support import create_cea
 
 
@@ -25,6 +25,7 @@ class ChamberResult:
     contour: list[tuple[float, float, str]]
     h2o_mole_fraction: float = 0.0
     co2_mole_fraction: float = 0.0
+    nozzle_note: str | None = None
 
 
 def build_contour(throat_radius, exit_radius, exit_length, beta_m, beta_a, geometry):
@@ -191,7 +192,13 @@ def calculate_chamber(operating, geometry, *, include_radiation=False):
     diameter_ratio = math.sqrt(eps)
     _, exit_gamma = cea.get_exit_MolWt_gamma(Pc=pressure, MR=ratio, eps=eps)
     beta_a_deg = geometry["exit_angle_deg"]
-    beta_m, relative_exit_length = find_nozzle_params(exit_gamma, diameter_ratio, 2 * beta_a_deg)
+    beta_m, relative_exit_length = find_nozzle_params(
+        exit_gamma, diameter_ratio, 2 * beta_a_deg, extrapolate_k=True,
+    )
+    tabulated_gamma = load_nozzle_tables(DATA_DIR / TABLE_FILENAME)
+    nozzle_note = None
+    if exit_gamma < min(tabulated_gamma) or exit_gamma > max(tabulated_gamma):
+        nozzle_note = f"Геометрия сопла: линейная экстраполяция таблицы при k на срезе = {exit_gamma:.4f}."
     contour = build_contour(
         throat_radius, throat_radius * diameter_ratio, relative_exit_length * throat_radius,
         beta_m, math.radians(beta_a_deg), geometry,
@@ -206,4 +213,5 @@ def calculate_chamber(operating, geometry, *, include_radiation=False):
         8314.46261815324 / molar_mass, contour,
         float(fractions.get("H2O", (0.0, 0.0))[1]),
         float(fractions.get("CO2", (0.0, 0.0))[1]),
+        nozzle_note,
     )
