@@ -1,0 +1,595 @@
+"""Desktop form for editing a Wolfram variant and running the calculation."""
+
+import copy
+import math
+import os
+import subprocess
+import sys
+import tempfile
+import tkinter as tk
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
+
+import tomlkit
+
+from calculation import run_calculation
+from sections.config import validate_config
+
+DEFAULT_CONFIG = Path(__file__).with_name("variant.toml").resolve()
+BG = "#eaf0f5"
+INK = "#162c40"
+MUTED = "#50677b"
+ACCENT = "#176b98"
+FONT = "Segoe UI" if sys.platform == "win32" else "DejaVu Sans"
+
+PASSAGES = {
+    "Прямоугольные рёбра": "rectangular",
+    "Гофрированная проставка": "corrugated",
+    "Гладкий кольцевой тракт": "annular",
+}
+
+
+@dataclass(frozen=True)
+class Field:
+    key: str
+    label: str
+    kind: type = float
+    choices: dict | None = None
+    default: str = ""
+    required: bool = True
+
+    def display(self, value):
+        if self.choices:
+            return next((caption for caption, stored in self.choices.items() if stored == value), value)
+        return str(value)
+
+    def parse(self, text):
+        value = text.strip()
+        if self.choices:
+            if value not in self.choices:
+                raise ValueError("Выбери значение из списка.")
+            return self.choices[value]
+        if self.kind is str:
+            if self.required and not value:
+                raise ValueError(f"Заполни поле «{self.label}».")
+            return value
+        try:
+            number = self.kind(value.replace(",", "."))
+            if math.isfinite(number):
+                return number
+        except (ValueError, OverflowError):
+            pass
+        expected = "целое число" if self.kind is int else "число"
+        raise ValueError(f"В поле «{self.label}» требуется {expected}.")
+
+
+FORM = (
+    ("Двигатель", (
+        ("Основные данные", "operating", (
+            Field("engine_type", "Тип двигателя", str, required=False),
+            Field("stage", "Вариант / ступень", str, required=False),
+            Field("fuel", "Горючее · карточка RocketCEA", str),
+            Field("oxidizer", "Окислитель · карточка RocketCEA", str),
+            Field("vacuum_thrust_n", "Тяга в пустоте, Н"),
+            Field("chamber_pressure_pa", "Давление в камере, Па"),
+            Field("exit_pressure_pa", "Давление на срезе, Па"),
+        )),
+        ("Заданные параметры ядра", "operating.core", (
+            Field("temperature_k", "Температура торможения, К"),
+            Field("mixture_ratio", "Массовое отношение O/F"),
+            Field("stoichiometric_ratio", "Стехиометрическое O/F"),
+            Field("excess_oxidizer", "Коэффициент избытка окислителя"),
+            Field("mass_flow_kg_s", "Расход компонентов, кг/с"),
+            Field("gamma", "Показатель адиабаты"),
+        )),
+    )),
+    ("Камера и сетка", (
+        ("Геометрия камеры", "geometry", (
+            Field("chamber_area_ratio", "Отношение площадей камеры и горла"),
+            Field("characteristic_length_m", "Характеристическая длина, м"),
+            Field("chamber_rounding_ratio", "Относительный радиус у камеры"),
+            Field("throat_rounding_ratio", "Относительный радиус у горла"),
+            Field("conical_contraction", "Коническая вставка", choices={"Да": True, "Нет": False}),
+            Field("contraction_angle_deg", "Угол сужения, °"),
+            Field("exit_angle_deg", "Угол на срезе, °"),
+        )),
+        ("Сгущение у горла", "mesh", (
+            Field("base_step_m", "Базовый шаг, м"),
+            Field("growth_ratio", "Коэффициент роста шага"),
+            Field("throat_layers", "Число шагов сгущения", int),
+        )),
+    )),
+    ("Охлаждение", (
+        ("Геометрия тракта", "cooling", (
+            Field("passage_type", "Тип тракта", choices=PASSAGES, default="Прямоугольные рёбра"),
+            Field("wall_mm", "Толщина огневой стенки, мм"),
+            Field("channel_height_mm", "Высота канала или зазора, мм"),
+            Field("rib_thickness_mm", "Толщина ребра или листа, мм"),
+            Field("throat_min_pitch_mm", "Минимальный шаг у горла, мм"),
+            Field("max_pitch_mm", "Предельный шаг, мм"),
+            Field("corrugation_angle_deg", "Поперечный угол гофра, °"),
+        )),
+        ("Подача охладителя", "cooling.inlet", (
+            Field("at", "Место подачи", choices={"Срез · противоток": "срез", "Головка · прямоток": "головка"}),
+            Field("temperature_k", "Температура подачи, К"),
+            Field("pressure_pa", "Давление подачи, Па"),
+        )),
+        ("Охладитель", "cooling.flow", (
+            Field("component", "Компонент", choices={"Горючее": "fuel", "Окислитель": "oxidizer"}, default="Горючее"),
+            Field("component_flow_fraction", "Доля расхода компонента", default="1.0"),
+            Field("properties_source", "Источник свойств",
+                  choices={"Приложение А": "appendix_a", "Постоянные значения": "constant"},
+                  default="Постоянные значения"),
+            Field("rib_conductivity_w_m_k", "Теплопроводность рёбер, Вт/(м·К)"),
+            Field("roughness_mm", "Абсолютная шероховатость, мм"),
+        )),
+    )),
+    ("Теплообмен", (
+        ("Стенка", "cooling.thermal", (
+            Field("convection_model", "Формула конвекции",
+                  choices={"(4.4) · местная": "4.4", "(4.2) · интегральная": "4.2"}, default="(4.4) · местная"),
+            Field("wall_conductivity_w_m_k", "Теплопроводность стенки, Вт/(м·К)"),
+        )),
+        ("Пристеночный слой", "cooling.near_wall_layer", (
+            Field("temperature_k", "Температура торможения, К"),
+            Field("mixture_ratio", "Массовое отношение O/F"),
+            Field("excess_oxidizer", "Коэффициент избытка окислителя"),
+            Field("cp_gas_j_kg_k", "Теплоёмкость газа, Дж/(кг·К)"),
+            Field("cp_at_wall_j_kg_k", "Теплоёмкость у стенки, Дж/(кг·К)"),
+            Field("gas_constant_j_kg_k", "Газовая постоянная, Дж/(кг·К)"),
+            Field("viscosity_pa_s", "Динамическая вязкость, Па·с"),
+            Field("prandtl", "Число Прандтля"),
+            Field("nonisobaric_factor", "Коэффициент неизобаричности"),
+        )),
+        ("Излучение", "radiation", (
+            Field("wall_emissivity", "Степень черноты стенки"),
+            Field("equivalent_path_m", "Эквивалентная длина луча, м"),
+            Field("layer_transmission", "Пропускание пристеночного слоя"),
+            Field("head_transition_m", "Длина перехода у головки, м"),
+        )),
+    )),
+    ("Пределы и файлы", (
+        ("Допустимые значения", "cooling.limits", (
+            Field("wall_gas_max_k", "Горячая сторона стенки, К"),
+            Field("wall_coolant_max_k", "Холодная сторона стенки, К"),
+            Field("coolant_max_k", "Температура охладителя, К"),
+            Field("pressure_loss_max_percent", "Потери от давления в камере, %"),
+        )),
+        ("Имена отчётов", "files", (
+            Field("output", "Таблица сечений · CSV", str),
+            Field("excel_report", "Отчёт · XLSX", str, required=False),
+            Field("mesh_plot", "График сетки · PNG", str, required=False),
+        )),
+    )),
+)
+
+
+def table_at(document, path):
+    table = document
+    for part in path.split("."):
+        if part not in table:
+            return None
+        table = table[part]
+    return table
+
+
+def load_variant(path):
+    document = tomlkit.parse(path.read_text(encoding="utf-8-sig"))
+    validate_config(document.unwrap())
+    return document
+
+
+def save_variant(document, path):
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n",
+                                         dir=path.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(tomlkit.dumps(document))
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+class DesktopApp:
+    def __init__(self, root, source_path=DEFAULT_CONFIG):
+        self.root = root
+        self.source_path = source_path.resolve()
+        self.document = load_variant(self.source_path)
+        self.saved_text = tomlkit.dumps(self.document)
+        self.executor = ThreadPoolExecutor(max_workers=1)
+        self.job = None
+        self.title = tk.StringVar()
+        self.folder = tk.StringVar(value=str(self.source_path.parent))
+        self.status = tk.StringVar(value="Готово к расчёту")
+        self.result = None
+        self.result_cards = {}
+        self.report_buttons = {}
+        self.fields = {}
+        self.form_tabs = []
+        root.title("Wolfram — охлаждение камеры")
+        root.geometry("1100x760")
+        root.minsize(890, 620)
+        root.configure(background=BG)
+        root.protocol("WM_DELETE_WINDOW", self.close)
+        self.configure_styles()
+        self.build_window()
+        self.populate()
+
+    def configure_styles(self):
+        style = ttk.Style(self.root)
+        style.theme_use("clam")
+        style.configure(".", font=(FONT, 10), background=BG, foreground=INK)
+        style.configure("TEntry", padding=5, fieldbackground="white")
+        style.configure("TCombobox", padding=5, fieldbackground="white")
+        style.configure("TButton", padding=(12, 7))
+        style.configure("Accent.TButton", background=ACCENT, foreground="white",
+                        font=(FONT, 10, "bold"), bordercolor=ACCENT)
+        style.map("Accent.TButton", background=[("disabled", "#acbdcb"), ("active", "#105c84")])
+        style.configure("TNotebook", borderwidth=0)
+        style.configure("TNotebook.Tab", padding=(15, 9))
+        style.map("TNotebook.Tab", background=[("selected", "white")])
+        style.configure("Section.TLabelframe", background="white", bordercolor="#c8d6e0")
+        style.configure("Section.TLabelframe.Label", background="white", foreground=INK, font=(FONT, 10, "bold"))
+        style.configure("Form.TLabel", background="white")
+        style.configure("Treeview", rowheight=27, fieldbackground="white")
+        style.configure("Treeview.Heading", font=(FONT, 10, "bold"))
+
+    def build_window(self):
+        header = tk.Frame(self.root, background=INK, padx=26, pady=15)
+        header.pack(fill="x")
+        tk.Label(header, text="Wolfram", font=(FONT, 23, "bold"), background=INK,
+                 foreground="white").pack(side="left")
+        tk.Label(header, text="Расчёт наружного проточного охлаждения",
+                 font=(FONT, 11), background=INK, foreground="#b8d3e6").pack(side="left", padx=18)
+        tk.Label(header, textvariable=self.title, font=(FONT, 10), background=INK,
+                 foreground="white").pack(side="right")
+
+        tools = ttk.Frame(self.root, padding=(22, 14, 22, 10))
+        tools.pack(fill="x")
+        self.open_button = ttk.Button(tools, text="Открыть вариант…", command=self.open_variant)
+        self.open_button.pack(side="left")
+        self.save_button = ttk.Button(tools, text="Сохранить как…", command=self.save_current)
+        self.save_button.pack(side="left", padx=8)
+        self.edit_button = ttk.Button(tools, text="Редактор TOML…", command=self.edit_toml)
+        self.edit_button.pack(side="left")
+        self.run_button = ttk.Button(tools, text="Рассчитать", style="Accent.TButton",
+                                     command=self.start_calculation)
+        self.run_button.pack(side="right")
+
+        destination = ttk.Frame(self.root, padding=(22, 0, 22, 12))
+        destination.pack(fill="x")
+        ttk.Label(destination, text="Папка отчётов").pack(side="left")
+        ttk.Entry(destination, textvariable=self.folder).pack(side="left", fill="x", expand=True, padx=8)
+        ttk.Button(destination, text="Выбрать…", command=self.choose_folder).pack(side="right")
+
+        self.notebook = ttk.Notebook(self.root)
+        self.notebook.pack(fill="both", expand=True, padx=22)
+        for label, groups in FORM:
+            tab = ttk.Frame(self.notebook)
+            self.notebook.add(tab, text=label)
+            self.form_tabs.append((tab, groups))
+        self.results = ttk.Frame(self.notebook, padding=16)
+        self.notebook.add(self.results, text="Результаты")
+        self.build_results()
+        ttk.Label(self.root, textvariable=self.status, padding=(24, 8), wraplength=850).pack(fill="x")
+
+    def build_results(self):
+        cards = ttk.Frame(self.results)
+        cards.pack(fill="x", pady=(0, 14))
+        for index, (key, label) in enumerate((
+            ("sections", "Сечения"),
+            ("wall", "Макс. температура стенки"),
+            ("outlet", "Охладитель на выходе"),
+            ("loss", "Потери давления"),
+        )):
+            card = tk.Frame(cards, background="white", padx=12, pady=9)
+            card.grid(row=0, column=index, padx=(0, 8), sticky="nsew")
+            cards.columnconfigure(index, weight=1, uniform="cards")
+            tk.Label(card, text=label, font=(FONT, 9), bg="white", fg=MUTED).pack(anchor="w")
+            value = tk.StringVar(value="—")
+            self.result_cards[key] = value
+            tk.Label(card, textvariable=value, font=(FONT, 17, "bold"), bg="white", fg=INK).pack(anchor="w")
+
+        columns = ("name", "value", "limit", "section", "status")
+        self.checks = ttk.Treeview(self.results, columns=columns, show="headings", height=7)
+        for column, title, width in zip(columns, (
+            "Показатель", "Расчёт", "Предел", "Сечение", "Результат",
+        ), (330, 100, 100, 75, 145)):
+            self.checks.heading(column, text=title)
+            self.checks.column(column, width=width, stretch=(column == "name"), anchor="w")
+        self.checks.tag_configure("warn", foreground="#9d362e", background="#fff2ee")
+        self.checks.pack(fill="both", expand=True)
+        actions = ttk.Frame(self.results, padding=(0, 12, 0, 0))
+        actions.pack(fill="x")
+        for key, label in (("excel_path", "Открыть Excel"), ("csv_path", "Открыть CSV"),
+                           ("mesh_plot_path", "Открыть график сетки")):
+            button = ttk.Button(actions, text=label, state="disabled", command=lambda name=key: self.open_report(name))
+            button.pack(side="left", padx=(0, 8))
+            self.report_buttons[key] = button
+
+    def populate(self):
+        self.title.set(self.source_path.name)
+        self.fields.clear()
+        for tab, groups in self.form_tabs:
+            for child in tab.winfo_children():
+                child.destroy()
+            canvas = tk.Canvas(tab, background=BG, highlightthickness=0)
+            scrollbar = ttk.Scrollbar(tab, orient="vertical", command=canvas.yview)
+            scrollbar.pack(side="right", fill="y")
+            canvas.pack(side="left", fill="both", expand=True)
+            canvas.configure(yscrollcommand=scrollbar.set)
+            form = ttk.Frame(canvas, padding=(12, 14, 12, 12))
+            form.columnconfigure((0, 1), weight=1, uniform="groups")
+            window = canvas.create_window((0, 0), window=form, anchor="nw")
+            form.bind("<Configure>", lambda event, view=canvas: view.configure(scrollregion=view.bbox("all")))
+            canvas.bind("<Configure>", lambda event, view=canvas, item=window:
+                        view.itemconfigure(item, width=event.width))
+            columns = [ttk.Frame(form), ttk.Frame(form)]
+            for index, column in enumerate(columns):
+                column.grid(row=0, column=index, sticky="new", padx=7)
+            column_rows = [0, 0]
+            for heading, path, fields in groups:
+                table = table_at(self.document, path)
+                if table is None or (path == "mesh" and table.get("method") != "graded"):
+                    continue
+                index = min(range(2), key=column_rows.__getitem__)
+                group = ttk.LabelFrame(columns[index], text=heading, style="Section.TLabelframe", padding=12)
+                group.pack(fill="x", pady=(0, 12))
+                group.columnconfigure(1, weight=1)
+                column_rows[index] += len(fields) + 1
+                for row, field in enumerate(fields):
+                    value = table.get(field.key)
+                    initial = field.display(value) if value is not None else field.default
+                    if path == "cooling.flow" and field.key == "component_flow_fraction" and value is None:
+                        initial = str(table.get("fuel_flow_fraction", 1.0))
+                    variable = tk.StringVar(value=initial)
+                    label = ttk.Label(group, text=field.label, style="Form.TLabel", wraplength=205)
+                    label.grid(row=row, column=0, sticky="w", padx=(0, 10), pady=4)
+                    if field.choices:
+                        widget = ttk.Combobox(group, textvariable=variable, values=list(field.choices),
+                                              state="readonly", width=16)
+                    else:
+                        widget = ttk.Entry(group, textvariable=variable, width=16)
+                    widget.grid(row=row, column=1, sticky="ew", pady=4)
+                    self.fields[f"{path}.{field.key}"] = (field, variable, initial, widget, tab, label)
+                    if path == "cooling" and field.key == "passage_type":
+                        variable.trace_add("write", self.refresh_passage)
+        self.refresh_passage()
+
+    def refresh_passage(self, *_):
+        item = self.fields.get("cooling.passage_type")
+        kind = PASSAGES.get(item[1].get(), "rectangular") if item else None
+        for key, visible in (
+            ("cooling.rib_thickness_mm", kind != "annular"),
+            ("cooling.throat_min_pitch_mm", kind != "annular"),
+            ("cooling.max_pitch_mm", kind != "annular"),
+            ("cooling.flow.rib_conductivity_w_m_k", kind != "annular"),
+            ("cooling.corrugation_angle_deg", kind == "corrugated"),
+        ):
+            if key in self.fields:
+                _, _, _, widget, _, label = self.fields[key]
+                for element in (widget, label):
+                    if visible:
+                        element.grid()
+                    else:
+                        element.grid_remove()
+
+    def draft(self, *, validate=True):
+        document = copy.deepcopy(self.document)
+        for key, (field, variable, initial, widget, _, _) in self.fields.items():
+            text = variable.get()
+            if text == initial or not widget.winfo_manager():
+                continue
+            path, _, name = key.rpartition(".")
+            try:
+                value = field.parse(text)
+            except ValueError as error:
+                raise ValueError(f"{key} — {error}") from error
+            table_at(document, path)[name] = value
+        if validate:
+            validate_config(document.unwrap())
+        return document
+
+    def has_unsaved_changes(self):
+        return tomlkit.dumps(self.document) != self.saved_text or any(
+            variable.get() != initial and widget.winfo_manager()
+            for _, variable, initial, widget, _, _ in self.fields.values()
+        )
+
+    def open_variant(self):
+        filename = filedialog.askopenfilename(parent=self.root, initialdir=self.source_path.parent,
+                                             filetypes=[("Варианты TOML", "*.toml"), ("Все файлы", "*.*")])
+        if not filename:
+            return
+        if self.has_unsaved_changes():
+            if not messagebox.askyesno("Несохранённые изменения", "Открыть другой вариант и сбросить изменения?",
+                                       parent=self.root):
+                return
+        path = Path(filename).resolve()
+        try:
+            document = load_variant(path)
+        except (OSError, ValueError, tomlkit.exceptions.ParseError) as error:
+            self.show_error(error)
+            return
+        self.source_path, self.document = path, document
+        self.saved_text = tomlkit.dumps(document)
+        self.folder.set(str(path.parent))
+        self.clear_results()
+        self.populate()
+        self.notebook.select(0)
+        self.status.set(f"Открыт вариант {path.name}")
+
+    def save_current(self):
+        try:
+            document = self.draft()
+            filename = filedialog.asksaveasfilename(parent=self.root, initialdir=self.source_path.parent,
+                                                    initialfile=self.source_path.name, defaultextension=".toml",
+                                                    filetypes=[("Варианты TOML", "*.toml")])
+            if not filename:
+                return
+            path = Path(filename).resolve()
+            if path.suffix.lower() != ".toml":
+                raise ValueError("Для варианта нужен файл с расширением .toml.")
+            save_variant(document, path)
+        except (OSError, ValueError) as error:
+            self.show_error(error)
+            return
+        self.source_path, self.document = path, document
+        self.saved_text = tomlkit.dumps(document)
+        self.populate()
+        self.status.set(f"Сохранён вариант {path.name}")
+
+    def edit_toml(self):
+        try:
+            draft = self.draft(validate=False)
+        except ValueError as error:
+            self.show_error(error)
+            return
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Настройки варианта · TOML")
+        dialog.geometry("800x640")
+        dialog.transient(self.root)
+        dialog.grab_set()
+        body = ttk.Frame(dialog, padding=12)
+        body.pack(fill="both", expand=True)
+        body.columnconfigure(0, weight=1)
+        body.rowconfigure(0, weight=1)
+        vertical = ttk.Scrollbar(body, orient="vertical")
+        horizontal = ttk.Scrollbar(body, orient="horizontal")
+        editor = tk.Text(body, wrap="none", font="TkFixedFont", undo=True,
+                         yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
+        editor.grid(row=0, column=0, sticky="nsew")
+        vertical.grid(row=0, column=1, sticky="ns")
+        horizontal.grid(row=1, column=0, sticky="ew")
+        vertical.configure(command=editor.yview)
+        horizontal.configure(command=editor.xview)
+        editor.insert("1.0", tomlkit.dumps(draft))
+        editor.focus_set()
+
+        def apply():
+            try:
+                document = tomlkit.parse(editor.get("1.0", "end-1c"))
+                validate_config(document.unwrap())
+            except (ValueError, tomlkit.exceptions.ParseError) as error:
+                messagebox.showerror("Проверь настройки", str(error), parent=dialog)
+                return
+            self.document = document
+            self.populate()
+            dialog.destroy()
+            self.status.set("Настройки TOML применены")
+
+        ttk.Button(dialog, text="Применить", style="Accent.TButton", command=apply).pack(
+            side="right", padx=12, pady=(0, 12))
+        ttk.Button(dialog, text="Отмена", command=dialog.destroy).pack(side="right", pady=(0, 12))
+
+    def choose_folder(self):
+        folder = filedialog.askdirectory(parent=self.root, initialdir=self.folder.get(), mustexist=True)
+        if folder:
+            self.folder.set(folder)
+
+    def start_calculation(self):
+        try:
+            if not self.folder.get().strip():
+                raise ValueError("Укажи папку для отчётов.")
+            folder = Path(self.folder.get()).expanduser()
+            if not folder.is_dir():
+                raise ValueError(f"Папка отчётов недоступна: {folder}")
+            config = self.draft().unwrap()
+        except (OSError, ValueError) as error:
+            self.show_error(error)
+            return
+        self.clear_results()
+        self.set_running(True)
+        self.status.set("Выполняется расчёт…")
+        self.job = self.executor.submit(run_calculation, config, output_dir=folder, config_path=self.source_path)
+        self.root.after(70, self.poll_calculation)
+
+    def set_running(self, running):
+        for button in (self.run_button, self.open_button, self.save_button, self.edit_button):
+            button.configure(state="disabled" if running else "normal")
+
+    def poll_calculation(self):
+        if not self.job.done():
+            self.root.after(70, self.poll_calculation)
+            return
+        self.set_running(False)
+        try:
+            result = self.job.result()
+        except Exception as error:
+            self.show_error(error)
+            return
+        self.show_results(result)
+        self.status.set(f"Расчёт завершён · {result.csv_path.parent}")
+        self.notebook.select(self.results)
+
+    def clear_results(self):
+        self.result = None
+        self.checks.delete(*self.checks.get_children())
+        for value in self.result_cards.values():
+            value.set("—")
+        for button in self.report_buttons.values():
+            button.configure(state="disabled")
+
+    def show_results(self, result):
+        self.result = result
+        self.result_cards["sections"].set(str(len(result.rows)))
+        temperature = max((row.get("wall_gas_side_T_K", 0) for row in result.rows), default=0)
+        self.result_cards["wall"].set(f"{temperature:.1f} К" if result.thermal else "—")
+        self.result_cards["outlet"].set(f"{result.thermal.outlet_temperature_k:.1f} К" if result.thermal else "—")
+        self.result_cards["loss"].set(f"{result.coolant.friction_loss_pa / 1e6:.2f} МПа" if result.coolant else "—")
+        self.checks.delete(*self.checks.get_children())
+        for check in result.checks:
+            warning = check.first_exceeded is not None
+            self.checks.insert("", "end", values=(
+                check.name, f"{check.maximum:.2f} {check.unit}", f"{check.limit:g} {check.unit}",
+                check.maximum_section["i"], "Предел нарушен" if warning else "В пределах",
+            ), tags=("warn",) if warning else ())
+        for name, button in self.report_buttons.items():
+            button.configure(state="normal" if getattr(result, name) else "disabled")
+
+    def open_report(self, name):
+        path = getattr(self.result, name)
+        try:
+            if sys.platform == "win32":
+                os.startfile(path)
+            else:
+                subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(path)])
+        except OSError as error:
+            self.show_error(error)
+
+    def show_error(self, error):
+        message = str(error) or type(error).__name__
+        self.status.set(message)
+        for key, (_, _, _, widget, tab, _) in self.fields.items():
+            if key in message and widget.winfo_manager():
+                self.notebook.select(tab)
+                widget.focus_set()
+                break
+        messagebox.showerror("Не удалось выполнить операцию", message, parent=self.root)
+
+    def close(self):
+        if self.has_unsaved_changes() and not messagebox.askyesno(
+            "Несохранённые изменения", "Закрыть окно без сохранения варианта?", parent=self.root,
+        ):
+            return
+        self.executor.shutdown(wait=False)
+        self.root.destroy()
+
+
+def main():
+    root = tk.Tk()
+    try:
+        DesktopApp(root)
+    except (OSError, ValueError, tomlkit.exceptions.ParseError) as error:
+        messagebox.showerror("Не удалось открыть исходный вариант", str(error), parent=root)
+        root.destroy()
+        return
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
