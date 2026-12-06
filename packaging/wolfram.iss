@@ -1,5 +1,5 @@
 #define AppName "Wolfram"
-#define AppVersion "0.1.3"
+#define AppVersion "0.1.4"
 #ifndef AppFiles
   #define AppFiles "..\dist\Wolfram"
 #endif

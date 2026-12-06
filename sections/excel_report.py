@@ -126,6 +126,7 @@ def _variant_inputs(config, chamber):
     operating = config["operating"]
     cooling = config.get("cooling", {})
     inlet = cooling.get("inlet", {})
+    inlet_pressure_pa = inlet.get("pressure_pa")
     flow = cooling.get("flow", {})
     passage = cooling.get("passage_type", "rectangular")
     passage_names = {
@@ -177,7 +178,8 @@ def _variant_inputs(config, chamber):
             ("Абсолютная шероховатость", "Δ", "мм", flow.get("roughness_mm")),
             ("Место подачи", "", "", inlet.get("at")),
             ("Температура подачи", "T_охл,вх", "К", inlet.get("temperature_k")),
-            ("Давление подачи", "p_охл,вх", "Па", inlet.get("pressure_pa")),
+            ("Давление подачи", "p_охл,вх", "МПа",
+             inlet_pressure_pa / 1e6 if inlet_pressure_pa is not None else None),
         )),
         ("Излучение", (
             ("Степень черноты стенки", "ε_ст", "", radiation.get("wall_emissivity")),

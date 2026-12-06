@@ -3,7 +3,7 @@
 from bisect import bisect_left, bisect_right
 
 
-def build_mesh_figure(contour, rows, *, boundaries=(), inlet=None):
+def build_mesh_figure(contour, rows, *, boundaries=(), inlet=None, detailed=True):
     from matplotlib.figure import Figure
 
     x, radius, _ = zip(*contour)
@@ -12,7 +12,6 @@ def build_mesh_figure(contour, rows, *, boundaries=(), inlet=None):
     locations = [1000 * row["x_m"] for row in rows]
     heights = [500 * row["D_m"] for row in rows]
     critical = min(range(len(rows)), key=heights.__getitem__)
-    margin = 4 * max(b - a for a, b in zip(locations, locations[1:]))
 
     def section_at(x_mm, radius_mm):
         right = min(bisect_left(locations, x_mm), len(locations) - 1)
@@ -21,8 +20,8 @@ def build_mesh_figure(contour, rows, *, boundaries=(), inlet=None):
         return f"№ {rows[index]['i']} · x = {locations[index]:.2f} мм · D = {2 * heights[index]:.2f} мм"
 
     figure = Figure(figsize=(11, 6), layout="constrained")
-    overview, detail = figure.subplots(2)
-    for axes in (overview, detail):
+    axes_list = figure.subplots(2 if detailed else 1, squeeze=False).flatten()
+    for axes in axes_list:
         axes.plot(contour_x, contour_radius, color="tab:blue")
         axes.plot(contour_x, [-value for value in contour_radius], color="tab:blue")
         axes.axhline(0, color="0.5", linewidth=0.6)
@@ -31,6 +30,12 @@ def build_mesh_figure(contour, rows, *, boundaries=(), inlet=None):
         axes.set(xlabel="Осевое расстояние x, мм", ylabel="Радиальная координата, мм")
         axes.grid(alpha=0.22)
         axes.format_coord = section_at
+
+    overview = axes_list[0]
+    extent = 1.16 * max(contour_radius)
+    overview.set_ylim(-extent, extent)
+    if not detailed:
+        return figure
 
     overview.set_title(f"Расчётная схема · {len(rows)} сечений")
     for start, name in boundaries:
@@ -41,8 +46,6 @@ def build_mesh_figure(contour, rows, *, boundaries=(), inlet=None):
     overview.annotate(f"{rows[critical]['i']}. Критическое сечение",
                       (locations[critical], -heights[critical]), xytext=(5, -17),
                       textcoords="offset points", fontsize=8, va="top")
-    extent = 1.16 * max(contour_radius)
-    overview.set_ylim(-extent, extent)
     if inlet is not None:
         source, destination = (-1, 0) if inlet["at"] == "срез" else (0, -1)
         for index, label in ((source, "Вход охладителя"), (destination, "Выход охладителя")):
@@ -52,7 +55,9 @@ def build_mesh_figure(contour, rows, *, boundaries=(), inlet=None):
                               ha="left" if index == 0 else "right")
         overview.annotate("", (locations[destination], 0), (locations[source], 0),
                           arrowprops={"arrowstyle": "->", "color": "tab:green", "linewidth": 1.1})
+    detail = axes_list[1]
     detail.set_title("Окрестность критического сечения")
+    margin = 4 * max(b - a for a, b in zip(locations, locations[1:]))
     left = max(locations[0], locations[critical] - margin)
     right = min(locations[-1], locations[critical] + margin)
     detail.set_xlim(left, right)

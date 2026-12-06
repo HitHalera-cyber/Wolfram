@@ -41,12 +41,15 @@ class Field:
     choices: dict | None = None
     default: str = ""
     required: bool = True
+    scale: float = 1.0
 
     def display(self, value):
         if self.choices:
             return next((caption for caption, stored in self.choices.items() if stored == value), value)
         if self.kind is list:
             return "; ".join(map(str, value))
+        if self.scale != 1.0:
+            return str(value / self.scale)
         return str(value)
 
     def parse(self, text):
@@ -69,6 +72,8 @@ class Field:
             raise ValueError(f"В поле «{self.label}» нужны две возрастающие границы больше нуля через точку с запятой.")
         try:
             number = self.kind(value.replace(",", "."))
+            if self.scale != 1.0:
+                number *= self.scale
             if math.isfinite(number):
                 return number
         except (ValueError, OverflowError):
@@ -83,8 +88,8 @@ FORM = (
             Field("fuel", "Горючее", str),
             Field("oxidizer", "Окислитель", str),
             Field("vacuum_thrust_n", "Тяга в пустоте P_п, Н"),
-            Field("chamber_pressure_pa", "Давление в камере p_кс, Па"),
-            Field("exit_pressure_pa", "Давление на срезе pₐ, Па"),
+            Field("chamber_pressure_pa", "Давление в камере p_кс, МПа", scale=1e6),
+            Field("exit_pressure_pa", "Давление на срезе pₐ, МПа", scale=1e6),
             Field("mixture_ratio_bounds", "Границы подбора K_m (мин.; макс.)", list),
         )),
     )),
@@ -117,7 +122,7 @@ FORM = (
         ("Подача охладителя", "cooling.inlet", (
             Field("at", "Место подачи", choices={"Срез · противоток": "срез", "Головка · прямоток": "головка"}),
             Field("temperature_k", "Температура подачи T_охл,вх, К"),
-            Field("pressure_pa", "Давление подачи p_охл,вх, Па"),
+            Field("pressure_pa", "Давление подачи p_охл,вх, МПа", scale=1e6),
         )),
         ("Охладитель", "cooling.flow", (
             Field("component", "Компонент", choices={"Горючее": "fuel", "Окислитель": "oxidizer"}, default="Горючее"),
@@ -177,15 +182,6 @@ CORE_OUTPUTS = (
     ("mass_flow_kg_s", "Расход топлива ṁ_т, кг/с", ".2f"),
     ("gamma", "Показатель адиабаты k", ".4f"),
 )
-
-FORM_NOTES = {
-    "cooling.inlet": "§5.2, рис. 5.2: направление выбирают по схеме подачи.",
-    "cooling.flow": "Стр. 55: Δ для меди 0,0015–0,01 мм, для стали 0,02–0,10 мм.",
-    "cooling.near_wall_layer": "Табл. 5.1 и формулы (4.2)–(4.4): свойства газа в пристеночном слое.",
-    "radiation": "Рис. 4.7: излучательная способность газов по номограммам. "
-                 "В форме задаются параметры стенки, луча и пристеночного слоя.",
-}
-
 
 def table_at(document, path):
     table = document
@@ -350,10 +346,7 @@ class DesktopApp:
                 self.plot_frame = ttk.Frame(panes, padding=(4, 8, 8, 8))
                 panes.add(inputs, weight=1)
                 panes.add(self.plot_frame, weight=2)
-                self.plot_notice = ttk.Label(
-                    self.plot_frame, text="Построй геометрию, чтобы увидеть контур. При наведении курсора видны номер и диаметр ближайшего сечения.",
-                    wraplength=310,
-                )
+                self.plot_notice = ttk.Label(self.plot_frame, text="Нажми «Построить геометрию».")
                 tab = inputs
             self.form_tabs.append((page, tab, groups, one_column))
         self.results = ttk.Frame(self.notebook, padding=16)
@@ -450,10 +443,6 @@ class DesktopApp:
                         variable.trace_add("write", self.invalidate_geometry)
                     if path == "cooling" and field.key == "passage_type":
                         variable.trace_add("write", self.refresh_passage)
-                if path in FORM_NOTES:
-                    ttk.Label(group, text=FORM_NOTES[path], style="Form.TLabel", wraplength=350).grid(
-                        row=len(fields), columnspan=2, sticky="w", pady=(8, 0),
-                    )
             if one_column:
                 self.add_preview_button(columns[0], "Построить геометрию")
             elif groups[0][1] == "operating":
@@ -498,7 +487,7 @@ class DesktopApp:
 
         for key, _, precision in CORE_OUTPUTS:
             self.core_values[key].set(format(getattr(geometry.chamber, key), precision))
-        figure = build_mesh_figure(geometry.contour, geometry.rows, boundaries=geometry.boundaries, inlet=geometry.inlet)
+        figure = build_mesh_figure(geometry.contour, geometry.rows, detailed=False)
         self.plot_notice.pack_forget()
         if self.plot_canvas is None:
             figure.set_size_inches(6.4, 4.5)
