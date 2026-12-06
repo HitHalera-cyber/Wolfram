@@ -351,7 +351,7 @@ class DesktopApp:
                 panes.add(inputs, weight=1)
                 panes.add(self.plot_frame, weight=2)
                 self.plot_notice = ttk.Label(
-                    self.plot_frame, text="Построй геометрию, чтобы показать контур и сечения.",
+                    self.plot_frame, text="Построй геометрию, чтобы увидеть контур. При наведении курсора видны номер и диаметр ближайшего сечения.",
                     wraplength=310,
                 )
                 tab = inputs

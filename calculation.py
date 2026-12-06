@@ -234,7 +234,7 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
 
         write_cooling_workbook(
             excel, rows, chamber.pressure_pa, checks=checks, boundaries=boundaries,
-            method_notes=method_notes,
+            method_notes=method_notes, config=config, chamber=chamber,
         )
     if plot is not None:
         save_mesh_plot(plot, contour, rows, boundaries=boundaries, inlet=inlet)

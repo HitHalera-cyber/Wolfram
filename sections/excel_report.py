@@ -122,13 +122,99 @@ def _write_profiles(book, rows, flow, boundaries):
         sheet.add_chart(chart, f"N{2 + 23 * index}")
 
 
-def write_cooling_workbook(path, rows, chamber_pressure_pa, *, checks=(), boundaries=(), method_notes=()):
+def _variant_inputs(config, chamber):
+    operating = config["operating"]
+    cooling = config.get("cooling", {})
+    inlet = cooling.get("inlet", {})
+    flow = cooling.get("flow", {})
+    passage = cooling.get("passage_type", "rectangular")
+    passage_names = {
+        "rectangular": "Прямоугольные рёбра",
+        "corrugated": "Гофрированная проставка",
+        "annular": "Гладкий кольцевой тракт",
+    }
+    ribbed = passage != "annular"
+    layer = cooling.get("near_wall_layer", {})
+    limits = cooling.get("limits", {})
+    radiation = config.get("radiation", {})
+    core_source = "Заданные параметры" if "core" in operating else "RocketCEA"
+    groups = (
+        ("Двигатель", (
+            ("Окислитель", "", "", operating["oxidizer"]),
+            ("Горючее", "", "", operating["fuel"]),
+            ("Тяга в пустоте", "P_п", "кН", operating["vacuum_thrust_n"] / 1000),
+            ("Давление в камере", "p_кс", "МПа", chamber.pressure_pa / 1e6),
+            ("Давление на срезе", "p_a", "МПа", operating["exit_pressure_pa"] / 1e6),
+        )),
+        ("Ядро · " + core_source, (
+            ("Температура ядра", "T_кс", "К", chamber.temperature_k),
+            ("Стехиометрическое соотношение", "K_m,стех", "", chamber.stoichiometric_ratio),
+            ("Коэффициент избытка окислителя", "α_ок", "", chamber.excess_oxidizer),
+            ("Массовое отношение O/F", "K_m", "", chamber.mixture_ratio),
+            ("Суммарный расход топлива", "ṁ_т", "кг/с", chamber.mass_flow_kg_s),
+            ("Показатель адиабаты", "k", "", chamber.gamma),
+        )),
+        ("Пристеночный слой", (
+            ("Массовое отношение O/F", "K_m,ст", "", layer.get("mixture_ratio")),
+            ("Коэффициент избытка окислителя", "α_ок,ст", "", layer.get("excess_oxidizer")),
+            ("Температура торможения", "T_0г", "К", layer.get("temperature_k")),
+            ("Теплоёмкость газа", "c_p,г", "Дж/(кг·К)", layer.get("cp_gas_j_kg_k")),
+            ("Теплоёмкость у стенки", "c_p,г.ст", "Дж/(кг·К)", layer.get("cp_at_wall_j_kg_k")),
+            ("Газовая постоянная", "R_г", "Дж/(кг·К)", layer.get("gas_constant_j_kg_k")),
+            ("Динамическая вязкость", "μ_г", "Па·с", layer.get("viscosity_pa_s")),
+            ("Число Прандтля", "Pr", "", layer.get("prandtl")),
+            ("Коэффициент неизобаричности", "ε_неиз", "", layer.get("nonisobaric_factor")),
+        )),
+        ("Тракт охлаждения", (
+            ("Тип тракта", "", "", passage_names[passage]),
+            ("Высота тракта", "h", "мм", cooling.get("channel_height_mm")),
+            ("Толщина огневой стенки", "δ_ст", "мм", cooling.get("wall_mm")),
+            ("Толщина ребра или листа", "δ_р", "мм", cooling.get("rib_thickness_mm") if ribbed else None),
+            ("Минимальный шаг у критики", "t_N,min", "мм", cooling.get("throat_min_pitch_mm") if ribbed else None),
+            ("Предельный шаг", "t_N,max", "мм", cooling.get("max_pitch_mm") if ribbed else None),
+            ("Поперечный угол гофра", "γ_гоф", "°",
+             cooling.get("corrugation_angle_deg") if passage == "corrugated" else None),
+            ("Абсолютная шероховатость", "Δ", "мм", flow.get("roughness_mm")),
+            ("Место подачи", "", "", inlet.get("at")),
+            ("Температура подачи", "T_охл,вх", "К", inlet.get("temperature_k")),
+            ("Давление подачи", "p_охл,вх", "Па", inlet.get("pressure_pa")),
+        )),
+        ("Излучение", (
+            ("Степень черноты стенки", "ε_ст", "", radiation.get("wall_emissivity")),
+            ("Эквивалентная длина луча", "l_э", "м", radiation.get("equivalent_path_m")),
+            ("Ослабление пристеночным слоем", "φ", "", radiation.get("layer_transmission")),
+            ("Координата конца перехода", "x", "м", radiation.get("head_transition_m")),
+        )),
+        ("Пределы", (
+            ("Температура охладителя", "T_охл.доп", "К", limits.get("coolant_max_k")),
+            ("Температура горячей стенки", "T_ст.г.доп", "К", limits.get("wall_gas_max_k")),
+            ("Температура холодной стенки", "T_ст.охл.доп", "К", limits.get("wall_coolant_max_k")),
+            ("Потери от давления в камере", "Δp_доп", "%", limits.get("pressure_loss_max_percent")),
+        )),
+    )
+    return (
+        (group, label, symbol, unit, value)
+        for group, parameters in groups for label, symbol, unit, value in parameters
+        if value is not None
+    )
+
+
+def write_cooling_workbook(path, rows, chamber_pressure_pa, *, checks=(), boundaries=(), method_notes=(),
+                           config=None, chamber=None):
     if "coolant_pressure_pa" not in rows[0]:
         raise ValueError("Для отчёта Excel нужен расчёт охладителя из блока cooling.flow.")
     book = Workbook()
     book.remove(book.active)
     flow = sorted(rows, key=lambda row: row["coolant_flow_order"])
     section_labels = ("Сечение", "x, м", "Зона")
+    if config is not None and chamber is not None:
+        inputs = _write_sheet(
+            book, "Исходные данные", ("Раздел", "Параметр", "Обозначение", "Ед.", "Значение"),
+            _variant_inputs(config, chamber),
+        )
+        inputs.column_dimensions["A"].width = 28
+        inputs.column_dimensions["B"].width = 37
+        inputs.column_dimensions["E"].width = 25
     if method_notes:
         notes = _write_sheet(book, "Методика", ("Пункт", "Принятая модель и условия"), method_notes)
         notes.column_dimensions["A"].width = 28
