@@ -3,7 +3,7 @@
 import math
 from bisect import bisect_right
 
-from .coolant_properties import PROPERTY_KEYS, appendix_properties
+from .coolant_properties import PROPERTY_KEYS, appendix_minimum_pressure, appendix_properties
 
 # GRD.pdf, Appendix A. Aliases refer to the same substance, not to different grades.
 APPENDIX_COOLANTS = {
@@ -99,6 +99,8 @@ def solve_coolant(rows, passage, properties, settings, mass_flow, name, inlet, s
     inlet_state = inlet["temperature_k"], inlet["pressure_pa"]
     states = [inlet_state] * len(rows)
     inlet_cp = appendix_properties(coolant, *inlet_state)["specific_heat_j_kg_k"]
+    minimum_pressure = appendix_minimum_pressure(coolant)
+    outlet_index = len(rows) - 1 if rows[0]["coolant_flow_order"] == 1 else 0
     previous_cp = None
 
     def sample(a, b=None):
@@ -114,6 +116,20 @@ def solve_coolant(rows, passage, properties, settings, mass_flow, name, inlet, s
             (row.get("coolant_T_K", inlet_state[0]), row["coolant_pressure_pa"]) for row in rows
         ]
         cp = [row["coolant_segment_cp_j_kg_k"] for row in rows[:-1]]
+        outlet_pressure = new_states[outlet_index][1]
+        below_table = minimum_pressure is not None and outlet_pressure < minimum_pressure
+        if below_table:
+            old_pressure = states[outlet_index][1]
+            margin = old_pressure - minimum_pressure
+            if margin <= 100 and all(abs(a[0] - b[0]) < 0.01 for a, b in zip(states, new_states)):
+                raise _coolant_pressure_error(name, rows, inlet_state[1], minimum_pressure)
+            # Keep the next property lookup inside the pressure grid. Only
+            # an unmodified pressure profile can satisfy the convergence test.
+            weight = 0.5 * margin / (old_pressure - outlet_pressure)
+            states = [(new_t, old_p + weight * (new_p - old_p))
+                      for (_, old_p), (new_t, new_p) in zip(states, new_states)]
+            previous_cp = cp
+            continue
         if previous_cp is not None and all(abs(old - new) <= 0.05 * new for old, new in zip(previous_cp, cp)):
             if all(abs(t - new_t) < 0.01 and abs(p - new_p) < 100
                    for (t, p), (new_t, new_p) in zip(states, new_states)):
@@ -122,7 +138,24 @@ def solve_coolant(rows, passage, properties, settings, mass_flow, name, inlet, s
                 rows[-1]["coolant_segment_cp_change_percent"] = ""
                 return loss, thermal
         states, previous_cp = new_states, cp
+    if below_table:
+        raise _coolant_pressure_error(name, rows, inlet_state[1], minimum_pressure)
     raise ValueError(f"{name}: уточнение свойств охладителя по тракту не сошлось.")
+
+
+def _coolant_pressure_error(name, rows, inlet_pressure, minimum_pressure):
+    flow = rows if rows[0]["coolant_flow_order"] == 1 else rows[::-1]
+    first = next(row for row in flow if row["coolant_pressure_pa"] < minimum_pressure)
+    if flow[-1]["coolant_pressure_pa"] <= 0:
+        reason = "При заданном расходе расчётные потери превышают давление подачи"
+    else:
+        reason = "При заданном расходе давление по тракту падает ниже диапазона приложения А"
+    return ValueError(
+        f"{reason} для {name}. Давление подачи {inlet_pressure / 1e6:g} МПа. "
+        f"В сечении № {first['i']} (x={first['x_m']:.3f} м) расчётное давление "
+        f"{first['coolant_pressure_pa'] / 1e6:.3f} МПа при нижней границе "
+        f"{minimum_pressure / 1e6:g} МПа."
+    )
 
 
 def add_coolant_flow(rows, passage, sample, settings, mass_flow):

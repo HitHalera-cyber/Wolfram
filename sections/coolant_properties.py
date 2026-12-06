@@ -61,3 +61,8 @@ def appendix_properties(name, temperature_k, pressure_pa):
         raise ValueError(f"{name}: T={temperature_k:.2f} К, p={pressure_pa / 1e6:.3f} МПа "
                          f"вне диапазона приложения А ({', '.join(ranges)}).") from error
     return dict(zip(PROPERTY_KEYS, map(float, values)))
+
+
+def appendix_minimum_pressure(name):
+    axes = _load_tables()[name].grid
+    return float(axes[1][0]) if len(axes) == 2 else None
