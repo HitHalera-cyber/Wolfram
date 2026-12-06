@@ -2,6 +2,7 @@
 
 import math
 from dataclasses import dataclass
+from operator import ge, gt
 
 from .coolant_flow import COOLANT_NAMES
 from .coolant_properties import CRITICAL_TEMPERATURE_K
@@ -36,7 +37,8 @@ def check_cooling_limits(rows, limits, chamber_pressure_pa):
         if not math.isfinite(limit) or limit <= 0:
             raise ValueError(f"В cooling.limits.{key} нужен положительный предел.")
         maximum, maximum_section = max(zip(values, flow), key=lambda pair: pair[0])
-        first_exceeded = next((row for value, row in zip(values, flow) if value > limit), None)
+        violates = ge if key == "pressure_loss_max_percent" else gt
+        first_exceeded = next((row for value, row in zip(values, flow) if violates(value, limit)), None)
         checks.append(LimitCheck(name, unit, maximum, limit, maximum_section, first_exceeded))
     return checks
 

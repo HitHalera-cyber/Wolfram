@@ -203,8 +203,8 @@ def main():
             continue
         if check.first_exceeded is not None:
             row = check.first_exceeded
-            print(f"{check.name}: {check.maximum:.2f} {check.unit}, выше предела "
-                  f"{check.limit:g} {check.unit}. Первое превышение по ходу охладителя "
+            print(f"{check.name}: {check.maximum:.2f} {check.unit}. Предел "
+                  f"{check.limit:g} {check.unit} не соблюдён. Первое нарушение по ходу охладителя "
                   f"в сечении {row['i']} (x={row['x_m']:.4f} м).")
     print(f"Таблица: {output.resolve()}")
     if excel is not None:

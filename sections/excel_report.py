@@ -227,13 +227,14 @@ def write_cooling_workbook(path, rows, chamber_pressure_pa, *, checks=(), bounda
         control = _write_sheet(
             book, "Контроль",
             ("Показатель", "Ед.", "Расчётное значение", "Предел", "Расчётное сечение", "x, м",
-             "Первое превышение по потоку", "x превышения, м", "Результат"),
+             "Первое нарушение по потоку", "x нарушения, м", "Результат"),
             (
                 (check.name, check.unit, check.maximum, check.limit,
                  check.maximum_section["i"], check.maximum_section["x_m"],
                  check.first_exceeded["i"] if check.first_exceeded is not None else None,
                  check.first_exceeded["x_m"] if check.first_exceeded is not None else None,
-                 "Превышено" if check.first_exceeded is not None else "В пределах")
+                 "В пределах" if check.first_exceeded is None else
+                 "Предел достигнут" if check.maximum == check.limit else "Превышено")
                 for check in checks
             ),
         )
