@@ -1,4 +1,4 @@
-"""Geometry of a continuous cooling passage with longitudinal rectangular ribs."""
+"""Geometry of cooling passages with longitudinal ribs or corrugated inserts."""
 
 import math
 from bisect import bisect_right
@@ -31,6 +31,10 @@ class RectangularRibs:
         if count < 2 or circumference / count >= max_pitch:
             raise ValueError("Заданные ограничения шага несовместимы с парным оребрением в горле.")
         return cls(wall, height, rib, max_pitch, count)
+
+    @property
+    def rib_height_m(self):
+        return self.height_m
 
     def geometry_at(self, diameter):
         mean_diameter = diameter + 2 * self.wall_m + self.height_m
@@ -83,6 +87,52 @@ class RectangularRibs:
             merged[x] = radius, labels
         return [(x, radius, label) for x, (radius, label) in sorted(merged.items())]
 
+
+@dataclass(frozen=True)
+class CorrugatedInsert(RectangularRibs):
+    flank_angle_rad: float
+
+    @classmethod
+    def from_config(cls, config, throat_diameter):
+        base = RectangularRibs.from_config(config, throat_diameter)
+        angle = config["corrugation_angle_deg"]
+        if not math.isfinite(angle) or not 0 < angle < 90:
+            raise ValueError("В cooling.corrugation_angle_deg нужен угол больше 0 и меньше 90°.")
+        if base.rib_m >= base.height_m:
+            raise ValueError("Для гофра cooling.rib_thickness_mm должна быть меньше cooling.channel_height_mm.")
+        insert = cls(base.wall_m, base.height_m, base.rib_m, base.max_pitch_m, base.throat_count,
+                     math.radians(angle))
+        insert.geometry_at(throat_diameter)
+        return insert
+
+    @property
+    def rib_height_m(self):
+        return (self.height_m - self.rib_m) / math.sin(self.flank_angle_rad)
+
+    def geometry_at(self, diameter):
+        geometry = super().geometry_at(diameter)
+        # Longitudinal channels: the circumferential half-wave pitch is normal to the ribs.
+        pitch = geometry["rib_pitch_m"]
+        projection = self.height_m / math.tan(self.flank_angle_rad)
+        flat_width = pitch - projection
+        if flat_width < 0:
+            raise ValueError("Площадка гофра имеет отрицательную ширину. Проверь угол, высоту и шаг гофра.")
+        flank = math.hypot(self.height_m - self.rib_m, projection)
+        # §5.2, pp. 48–49: area and wetted perimeter of one half-wave channel.
+        area = pitch * self.height_m - self.rib_m * (flank + flat_width)
+        if area <= 0:
+            raise ValueError("Проходная площадь канала гофра должна быть положительной.")
+        perimeter = 2 * (pitch + flank)
+        geometry.update(
+            coolant_flow_area_m2=area * geometry["rib_count"],
+            coolant_hydraulic_D_m=4 * area / perimeter,
+            # Use an equal-area rectangular width only for the friction shape correction.
+            channel_width_m=area / self.height_m,
+            corrugation_wave_pitch_m=2 * pitch,
+            corrugation_flat_width_m=flat_width,
+            corrugation_rib_height_m=self.rib_height_m,
+        )
+        return geometry
 
 def section_boundaries(contour, config):
     anchors = {label: x for x, _, label in contour if label}

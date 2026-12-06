@@ -81,6 +81,12 @@ def read_config(path):
 
     _fields(cooling, "cooling", arrays="sections",
             numbers="wall_mm channel_height_mm rib_thickness_mm throat_min_pitch_mm max_pitch_mm")
+    _fields(cooling, "cooling", optional_strings="passage_type")
+    passage_type = cooling.get("passage_type", "rectangular")
+    if passage_type not in ("rectangular", "corrugated"):
+        raise ValueError('Для cooling.passage_type выбери "rectangular" или "corrugated".')
+    if passage_type == "corrugated":
+        _fields(cooling, "cooling", numbers="corrugation_angle_deg")
     for index, section in enumerate(cooling["sections"], 1):
         field = f"cooling.sections[{index}]"
         if not isinstance(section, dict):

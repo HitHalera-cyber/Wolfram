@@ -137,6 +137,13 @@ def write_cooling_workbook(path, rows, chamber_pressure_pa, *, checks=(), bounda
             row[1].alignment = Alignment(wrap_text=True, vertical="center")
             notes.row_dimensions[row[1].row].height = 42
 
+    corrugated = "corrugation_wave_pitch_m" in rows[0]
+    width_label = "Эквив. ширина канала, м" if corrugated else "Ширина канала, м"
+    corrugation_columns = (
+        ("Шаг волны гофра, м", "corrugation_wave_pitch_m"),
+        ("Ширина площадки гофра, м", "corrugation_flat_width_m"),
+        ("Высота ребра гофра, м", "corrugation_rib_height_m"),
+    ) if corrugated else ()
     for title, columns in (
         ("5.2 Геометрия камеры", (
             ("D, м", "D_m"), ("D/Dкр", "D_over_D_throat"), ("F, м²", "F_m2"),
@@ -147,8 +154,8 @@ def write_cooling_workbook(path, rows, chamber_pressure_pa, *, checks=(), bounda
         ("5.4 Геометрия тракта", (
             ("Число рёбер", "rib_count"), ("Шаг по окружности, м", "rib_pitch_m"),
             ("Шаг по нормали, м", "rib_pitch_m"), ("Площадь прохода, м²", "coolant_flow_area_m2"),
-            ("Гидравлический диаметр, м", "coolant_hydraulic_D_m"), ("Ширина канала, м", "channel_width_m"),
-        )),
+            ("Гидравлический диаметр, м", "coolant_hydraulic_D_m"), (width_label, "channel_width_m"),
+        ) + corrugation_columns),
     ):
         if columns[0][1] in rows[0]:
             _write_sheet(book, title, section_labels + ("Точка контура",) + tuple(label for label, _ in columns),

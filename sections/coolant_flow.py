@@ -144,10 +144,10 @@ def add_coolant_flow(rows, ribs, sample, settings, mass_flow):
         else:
             nusselt = 0.023 * reynolds**0.8 * prandtl**0.4
         alpha = nusselt * conductivity / diameter
-        psi = ribs.height_m * math.sqrt(2 * alpha / (rib_conductivity * ribs.rib_m))
+        psi = ribs.rib_height_m * math.sqrt(2 * alpha / (rib_conductivity * ribs.rib_m))
         efficiency = math.tanh(psi) / psi
         pitch = row["rib_pitch_m"]
-        rib_factor = 1 + (2 * ribs.height_m * efficiency - ribs.rib_m) / pitch
+        rib_factor = 1 + (2 * ribs.rib_height_m * efficiency - ribs.rib_m) / pitch
         row.update(
             coolant_speed_m_s=speed, coolant_mass_flux_kg_m2_s=density * speed,
             coolant_Re=reynolds, coolant_Pr=prandtl, coolant_Nu=nusselt,

@@ -8,7 +8,7 @@ from Soplo_Table import DATA_DIR, TABLE_FILENAME
 from sections.config import read_config
 from sections.coolant_flow import select_coolant, solve_coolant
 from sections.cooling import (
-    RectangularRibs, add_coolant_inlet, add_cooling_geometry, section_boundaries,
+    CorrugatedInsert, RectangularRibs, add_coolant_inlet, add_cooling_geometry, section_boundaries,
 )
 from sections.mesh_plot import save_mesh_plot
 from sections.limits import check_cooling_limits, check_outlet_critical_temperature
@@ -65,7 +65,9 @@ def main():
         if cooling is not None:
             boundaries = section_boundaries(contour, cooling["sections"])
             throat_diameter = 2 * min(radius for _, radius, _ in contour)
-            ribs = RectangularRibs.from_config(cooling, throat_diameter)
+            passage_type = cooling.get("passage_type", "rectangular")
+            passage_class = CorrugatedInsert if passage_type == "corrugated" else RectangularRibs
+            ribs = passage_class.from_config(cooling, throat_diameter)
             contour = ribs.mark_pitch_transitions(contour)
         rows = make_sections(
             contour, None, None, chamber.temperature_k, chamber.pressure_pa,
@@ -109,6 +111,13 @@ def main():
         method_notes = [
             ("Гидравлика", "§5.2 учитывает трение. Предел табл. 5.1 относится к давлению в камере."),
         ]
+        if cooling is not None and passage_type == "corrugated":
+            method_notes.extend((
+                ("Гофрированная проставка", "Продольные каналы. Шаг ребра равен половине шага волны. "
+                 "Поперечный угол гофра задаёт форму плеча. Для наружной стенки принято ξр = 1."),
+                ("Гидравлика гофра", "Для поправки на форму канала используется прямоугольник той же площади "
+                 "и высоты. Проходная площадь и гидравлический диаметр взяты из геометрии гофра."),
+            ))
         if thermal is not None:
             property_note = (
                 "Свойства охладителя уточняются по расчётной температуре и табличному давлению."
@@ -168,6 +177,9 @@ def main():
     print(f"Диаметры горла и среза: {throat['D_m']:.4f} м и {rows[-1]['D_m']:.4f} м")
     print(f"Записано сечений: {len(rows)}")
     if cooling is not None:
+        if passage_type == "corrugated":
+            print("Тракт с продольной гофрированной проставкой. "
+                  "Поправка на форму канала для трения приближённая.")
         print(f"Секций охлаждения: {len(boundaries)}; рёбер в горле: {throat['rib_count']}")
     if inlet is not None:
         direction = "к срезу" if inlet["at"] == "головка" else "к головке"
