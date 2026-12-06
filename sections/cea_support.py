@@ -53,6 +53,6 @@ def create_cea(*, fuelName, oxName, **options):
     import rocketcea.cea_obj as raw_cea
     from rocketcea.cea_obj_w_units import CEA_Obj
 
-    if not _usable_path(raw_cea.get_rocketcea_data_dir()):
+    if getattr(sys, "frozen", False) or not _usable_path(raw_cea.get_rocketcea_data_dir()):
         raw_cea.ROCKETCEA_DATA_DIR = _temporary_data_dir()
     return CEA_Obj(fuelName=fuelName, oxName=oxName, **options)
