@@ -137,13 +137,30 @@ def write_cooling_workbook(path, rows, chamber_pressure_pa, *, checks=(), bounda
             row[1].alignment = Alignment(wrap_text=True, vertical="center")
             notes.row_dimensions[row[1].row].height = 42
 
+    annular = "annular_gap_m" in rows[0]
     corrugated = "corrugation_wave_pitch_m" in rows[0]
-    width_label = "Эквив. ширина канала, м" if corrugated else "Ширина канала, м"
-    corrugation_columns = (
-        ("Шаг волны гофра, м", "corrugation_wave_pitch_m"),
-        ("Ширина площадки гофра, м", "corrugation_flat_width_m"),
-        ("Высота ребра гофра, м", "corrugation_rib_height_m"),
-    ) if corrugated else ()
+    passage_columns = (
+        ("Площадь прохода, м²", "coolant_flow_area_m2"),
+        ("Гидравлический диаметр, м", "coolant_hydraulic_D_m"),
+    )
+    if annular:
+        passage_columns = (
+            ("Высота кольцевого зазора, м", "annular_gap_m"),
+            ("Средний диаметр тракта, м", "coolant_mean_D_m"),
+        ) + passage_columns
+    else:
+        width_label = "Эквив. ширина канала, м" if corrugated else "Ширина канала, м"
+        passage_columns = (
+            ("Число рёбер", "rib_count"), ("Шаг по окружности, м", "rib_pitch_m"),
+            ("Шаг по нормали, м", "rib_pitch_m"),
+        ) + passage_columns + ((width_label, "channel_width_m"),)
+        if corrugated:
+            passage_columns += (
+                ("Шаг волны гофра, м", "corrugation_wave_pitch_m"),
+                ("Ширина площадки гофра, м", "corrugation_flat_width_m"),
+                ("Высота ребра гофра, м", "corrugation_rib_height_m"),
+            )
+
     for title, columns in (
         ("5.2 Геометрия камеры", (
             ("D, м", "D_m"), ("D/Dкр", "D_over_D_throat"), ("F, м²", "F_m2"),
@@ -151,11 +168,7 @@ def write_cooling_workbook(path, rows, chamber_pressure_pa, *, checks=(), bounda
             ("Δs, м", "ds_to_next_m"), ("ΔF стенки, м²", "wall_area_to_next_m2"),
         )),
         ("5.3 Лучистый поток", (("q излучения, Вт/м²", "radiative_heat_flux_W_m2"),)),
-        ("5.4 Геометрия тракта", (
-            ("Число рёбер", "rib_count"), ("Шаг по окружности, м", "rib_pitch_m"),
-            ("Шаг по нормали, м", "rib_pitch_m"), ("Площадь прохода, м²", "coolant_flow_area_m2"),
-            ("Гидравлический диаметр, м", "coolant_hydraulic_D_m"), (width_label, "channel_width_m"),
-        ) + corrugation_columns),
+        ("5.4 Геометрия тракта", passage_columns),
     ):
         if columns[0][1] in rows[0]:
             _write_sheet(book, title, section_labels + ("Точка контура",) + tuple(label for label, _ in columns),
@@ -174,11 +187,13 @@ def write_cooling_workbook(path, rows, chamber_pressure_pa, *, checks=(), bounda
         ("λ, Вт/(м·К)", "coolant_conductivity_w_m_k"),
         ("K охладителя, СИ", "coolant_cooling_capacity"),
         ("α охладителя, Вт/(м²·К)", "coolant_alpha_W_m2_K"),
-        ("КПД ребра E", "coolant_rib_efficiency"),
     )
+    if not annular:
+        transfer_columns += (("КПД ребра E", "coolant_rib_efficiency"),)
+    effective_label = "α эффективное, Вт/(м²·К)" if annular else "α с рёбрами, Вт/(м²·К)"
     _write_sheet(
         book, "5.5 Теплоотдача", section_labels + tuple(name for name, _ in transfer_columns) +
-        ("Эффективность оребрения η", "α с рёбрами, Вт/(м²·К)"),
+        ("Эффективность оребрения η", effective_label),
         (
             (row["i"], row["x_m"], row["cooling_section"],
              *(row.get(key) for _, key in transfer_columns),

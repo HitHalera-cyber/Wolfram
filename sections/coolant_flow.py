@@ -32,11 +32,14 @@ SHAPE_FACTORS = (
 
 
 def friction_factor(reynolds, relative_roughness, aspect):
-    if not SHAPE_FACTORS[0][0] <= aspect <= 1:
-        raise ValueError("Отношение сторон канала вне диапазона таблицы на стр. 55.")
-    index = min(bisect_right(SHAPE_FACTORS, (aspect, math.inf)), len(SHAPE_FACTORS) - 1)
-    (a, fa), (b, fb) = SHAPE_FACTORS[index - 1:index + 1]
-    shape = fa + (fb - fa) * (aspect - a) / (b - a)
+    if aspect is None:
+        shape = 1.5  # Annular channel, p. 55.
+    else:
+        if not SHAPE_FACTORS[0][0] <= aspect <= 1:
+            raise ValueError("Отношение сторон канала вне диапазона таблицы на стр. 55.")
+        index = min(bisect_right(SHAPE_FACTORS, (aspect, math.inf)), len(SHAPE_FACTORS) - 1)
+        (a, fa), (b, fb) = SHAPE_FACTORS[index - 1:index + 1]
+        shape = fa + (fb - fa) * (aspect - a) / (b - a)
     if reynolds < 3500:
         return 64 * shape / reynolds
     if not 0.0001 <= relative_roughness <= 0.6001:
@@ -81,9 +84,9 @@ def select_coolant(config, operating, total_flow, mixture_ratio):
     return name, component_flow * fraction, properties
 
 
-def solve_coolant(rows, ribs, properties, settings, mass_flow, name, inlet, solve_thermal):
+def solve_coolant(rows, passage, properties, settings, mass_flow, name, inlet, solve_thermal):
     if properties is not None:
-        loss = add_coolant_flow(rows, ribs, lambda _a, _b=None: properties, settings, mass_flow)
+        loss = add_coolant_flow(rows, passage, lambda _a, _b=None: properties, settings, mass_flow)
         return loss, solve_thermal(properties["specific_heat_j_kg_k"])
 
     coolant = COOLANT_NAMES[name.casefold()]
@@ -99,7 +102,7 @@ def solve_coolant(rows, ribs, properties, settings, mass_flow, name, inlet, solv
         return appendix_properties(coolant, *state)
 
     for _ in range(60):
-        loss = add_coolant_flow(rows, ribs, sample, settings, mass_flow)
+        loss = add_coolant_flow(rows, passage, sample, settings, mass_flow)
         thermal = solve_thermal(inlet_cp)
         new_states = [
             (row.get("coolant_T_K", inlet_state[0]), row["coolant_pressure_pa"]) for row in rows
@@ -116,14 +119,16 @@ def solve_coolant(rows, ribs, properties, settings, mass_flow, name, inlet, solv
     raise ValueError(f"{name}: уточнение свойств охладителя по тракту не сошлось.")
 
 
-def add_coolant_flow(rows, ribs, sample, settings, mass_flow):
-    rib_conductivity = settings["rib_conductivity_w_m_k"]
+def add_coolant_flow(rows, passage, sample, settings, mass_flow):
+    ribbed = "rib_pitch_m" in rows[0]
     roughness_mm = settings["roughness_mm"]
-    if not all(
-        type(value) in (int, float) and math.isfinite(value) and value > 0
-        for value in (rib_conductivity, roughness_mm)
-    ):
-        raise ValueError("Теплопроводность рёбер и шероховатость должны быть положительными.")
+    if type(roughness_mm) not in (int, float) or not math.isfinite(roughness_mm) or roughness_mm <= 0:
+        raise ValueError("В cooling.flow.roughness_mm нужна положительная шероховатость.")
+    if ribbed:
+        rib_conductivity = settings["rib_conductivity_w_m_k"]
+        if (type(rib_conductivity) not in (int, float)
+                or not math.isfinite(rib_conductivity) or rib_conductivity <= 0):
+            raise ValueError("В cooling.flow.rib_conductivity_w_m_k нужна положительная теплопроводность.")
 
     def flow_at(geometry, density, viscosity):
         speed = mass_flow / (density * geometry["coolant_flow_area_m2"])
@@ -144,10 +149,12 @@ def add_coolant_flow(rows, ribs, sample, settings, mass_flow):
         else:
             nusselt = 0.023 * reynolds**0.8 * prandtl**0.4
         alpha = nusselt * conductivity / diameter
-        psi = ribs.rib_height_m * math.sqrt(2 * alpha / (rib_conductivity * ribs.rib_m))
-        efficiency = math.tanh(psi) / psi
-        pitch = row["rib_pitch_m"]
-        rib_factor = 1 + (2 * ribs.rib_height_m * efficiency - ribs.rib_m) / pitch
+        efficiency, rib_factor = None, 1.0
+        if ribbed:
+            psi = passage.rib_height_m * math.sqrt(2 * alpha / (rib_conductivity * passage.rib_m))
+            efficiency = math.tanh(psi) / psi
+            pitch = row["rib_pitch_m"]
+            rib_factor = 1 + (2 * passage.rib_height_m * efficiency - passage.rib_m) / pitch
         row.update(
             coolant_speed_m_s=speed, coolant_mass_flux_kg_m2_s=density * speed,
             coolant_Re=reynolds, coolant_Pr=prandtl, coolant_Nu=nusselt,
@@ -169,13 +176,15 @@ def add_coolant_flow(rows, ribs, sample, settings, mass_flow):
         axial_first = min(current, following, key=lambda row: row["i"])
         # Each rib-count change is a mesh boundary. Evaluate within the segment
         # so the channel area on one side of a jump is never averaged with the other.
-        geometry = ribs.geometry_at((current["D_m"] + following["D_m"]) / 2)
+        geometry = passage.geometry_at((current["D_m"] + following["D_m"]) / 2)
         segment = sample(current, following)
         density = segment["density_kg_m3"]
         speed, diameter, reynolds = flow_at(geometry, density, segment["viscosity_pa_s"])
         axial_first["coolant_segment_cp_j_kg_k"] = segment["specific_heat_j_kg_k"]
-        width = geometry["channel_width_m"]
-        aspect = min(width, ribs.height_m) / max(width, ribs.height_m)
+        aspect = None
+        if ribbed:
+            width = geometry["channel_width_m"]
+            aspect = min(width, passage.height_m) / max(width, passage.height_m)
         relative_roughness = roughness_mm / (1000 * diameter)
         xi = friction_factor(reynolds, relative_roughness, aspect)
         current.update(

@@ -79,12 +79,13 @@ def read_config(path):
     if cooling is None:
         return config
 
-    _fields(cooling, "cooling", arrays="sections",
-            numbers="wall_mm channel_height_mm rib_thickness_mm throat_min_pitch_mm max_pitch_mm")
-    _fields(cooling, "cooling", optional_strings="passage_type")
+    _fields(cooling, "cooling", arrays="sections", numbers="wall_mm channel_height_mm",
+            optional_strings="passage_type")
     passage_type = cooling.get("passage_type", "rectangular")
-    if passage_type not in ("rectangular", "corrugated"):
-        raise ValueError('Для cooling.passage_type выбери "rectangular" или "corrugated".')
+    if passage_type not in ("rectangular", "corrugated", "annular"):
+        raise ValueError('Для cooling.passage_type выбери "rectangular", "corrugated" или "annular".')
+    if passage_type != "annular":
+        _fields(cooling, "cooling", numbers="rib_thickness_mm throat_min_pitch_mm max_pitch_mm")
     if passage_type == "corrugated":
         _fields(cooling, "cooling", numbers="corrugation_angle_deg")
     for index, section in enumerate(cooling["sections"], 1):
@@ -98,8 +99,10 @@ def read_config(path):
         _fields(inlet, "cooling.inlet", strings="at", numbers="temperature_k pressure_pa")
     flow = table("cooling.flow", cooling, required=False)
     if flow is not None:
-        _fields(flow, "cooling.flow", numbers="rib_conductivity_w_m_k roughness_mm",
+        _fields(flow, "cooling.flow", numbers="roughness_mm",
                 optional_strings="component properties_source", optional_numbers="component_flow_fraction fuel_flow_fraction")
+        if passage_type != "annular":
+            _fields(flow, "cooling.flow", numbers="rib_conductivity_w_m_k")
         table("cooling.flow.properties", flow, required=False)
 
     layer = table("cooling.near_wall_layer", cooling, required=False)

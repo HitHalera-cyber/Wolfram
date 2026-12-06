@@ -8,7 +8,7 @@ from Soplo_Table import DATA_DIR, TABLE_FILENAME
 from sections.config import read_config
 from sections.coolant_flow import select_coolant, solve_coolant
 from sections.cooling import (
-    CorrugatedInsert, RectangularRibs, add_coolant_inlet, add_cooling_geometry, section_boundaries,
+    AnnularPassage, CorrugatedInsert, RectangularRibs, add_coolant_inlet, add_cooling_geometry, section_boundaries,
 )
 from sections.mesh_plot import save_mesh_plot
 from sections.limits import check_cooling_limits, check_outlet_critical_temperature
@@ -66,9 +66,12 @@ def main():
             boundaries = section_boundaries(contour, cooling["sections"])
             throat_diameter = 2 * min(radius for _, radius, _ in contour)
             passage_type = cooling.get("passage_type", "rectangular")
-            passage_class = CorrugatedInsert if passage_type == "corrugated" else RectangularRibs
-            ribs = passage_class.from_config(cooling, throat_diameter)
-            contour = ribs.mark_pitch_transitions(contour)
+            if passage_type == "annular":
+                passage = AnnularPassage.from_config(cooling)
+            else:
+                passage_class = CorrugatedInsert if passage_type == "corrugated" else RectangularRibs
+                passage = passage_class.from_config(cooling, throat_diameter)
+                contour = passage.mark_pitch_transitions(contour)
         rows = make_sections(
             contour, None, None, chamber.temperature_k, chamber.pressure_pa,
             chamber.gamma, chamber.gas_constant, mesh=mesh,
@@ -76,7 +79,7 @@ def main():
         if radiation is not None:
             chamber_radiative_flux = add_radiation(rows, radiation, chamber)
         if cooling is not None:
-            add_cooling_geometry(rows, ribs, boundaries)
+            add_cooling_geometry(rows, passage, boundaries)
         if inlet is not None:
             add_coolant_inlet(rows, inlet)
         if flow_settings is not None:
@@ -94,7 +97,7 @@ def main():
                 return add_thermal_balance(rows, thermal, coolant_flow, heat_capacity, chamber.temperature_k)
 
             coolant_loss, thermal_result = solve_coolant(
-                rows, ribs, coolant_properties, flow_settings, coolant_flow, coolant_name, inlet, solve_thermal,
+                rows, passage, coolant_properties, flow_settings, coolant_flow, coolant_name, inlet, solve_thermal,
             )
             for row in rows:
                 row["coolant_name"] = coolant_name
@@ -117,6 +120,12 @@ def main():
                  "Поперечный угол гофра задаёт форму плеча. Для наружной стенки принято ξр = 1."),
                 ("Гидравлика гофра", "Для поправки на форму канала используется прямоугольник той же площади "
                  "и высоты. Проходная площадь и гидравлический диаметр взяты из геометрии гофра."),
+            ))
+        if cooling is not None and passage_type == "annular":
+            method_notes.append((
+                "Гладкий кольцевой тракт",
+                "Геометрия по стр. 48, коэффициент оребрения ηр = 1. "
+                "Коэффициент формы канала для расчёта трения ω = 1,5 по стр. 55.",
             ))
         if thermal is not None:
             property_note = (
@@ -180,7 +189,10 @@ def main():
         if passage_type == "corrugated":
             print("Тракт с продольной гофрированной проставкой. "
                   "Поправка на форму канала для трения приближённая.")
-        print(f"Секций охлаждения: {len(boundaries)}; рёбер в горле: {throat['rib_count']}")
+        if passage_type == "annular":
+            print(f"Гладкий кольцевой тракт. Секций охлаждения: {len(boundaries)}.")
+        else:
+            print(f"Секций охлаждения: {len(boundaries)}; рёбер в горле: {throat['rib_count']}")
     if inlet is not None:
         direction = "к срезу" if inlet["at"] == "головка" else "к головке"
         print(f"Подача охладителя: {inlet['at']} → {direction}; "

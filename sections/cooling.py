@@ -1,4 +1,4 @@
-"""Geometry of cooling passages with longitudinal ribs or corrugated inserts."""
+"""Geometry of smooth and ribbed cooling passages."""
 
 import math
 from bisect import bisect_right
@@ -134,6 +134,30 @@ class CorrugatedInsert(RectangularRibs):
         )
         return geometry
 
+@dataclass(frozen=True)
+class AnnularPassage:
+    wall_m: float
+    height_m: float
+
+    @classmethod
+    def from_config(cls, config):
+        for key in ("wall_mm", "channel_height_mm"):
+            if not math.isfinite(config[key]) or config[key] <= 0:
+                raise ValueError(f"В cooling.{key} нужен положительный размер в миллиметрах.")
+        return cls(config["wall_mm"] / 1000, config["channel_height_mm"] / 1000)
+
+    def geometry_at(self, diameter):
+        # §5.2, p. 48: the annulus extends from the outer face of the hot wall.
+        mean_diameter = diameter + 2 * self.wall_m + self.height_m
+        return {
+            "coolant_mean_D_m": mean_diameter,
+            "annular_gap_m": self.height_m,
+            "coolant_flow_area_m2": math.pi * mean_diameter * self.height_m,
+            "coolant_hydraulic_D_m": 2 * self.height_m,
+            "hot_wall_thickness_m": self.wall_m,
+        }
+
+
 def section_boundaries(contour, config):
     anchors = {label: x for x, _, label in contour if label}
     boundaries = []
@@ -150,11 +174,11 @@ def section_boundaries(contour, config):
     return boundaries
 
 
-def add_cooling_geometry(rows, ribs, boundaries):
+def add_cooling_geometry(rows, passage, boundaries):
     starts = [x for x, _ in boundaries]
     for row in rows:
         index = bisect_right(starts, row["x_m"]) - 1
-        row.update(cooling_section=boundaries[index][1], **ribs.geometry_at(row["D_m"]))
+        row.update(cooling_section=boundaries[index][1], **passage.geometry_at(row["D_m"]))
 
 
 def add_coolant_inlet(rows, inlet):
