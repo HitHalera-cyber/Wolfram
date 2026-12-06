@@ -4,9 +4,13 @@ import os
 import sys
 import tempfile
 from pathlib import Path
+from threading import Lock
+
+from .custom_components import component_card
 
 
 _temporary_data = None
+_creation_lock = Lock()
 
 def _usable_path(path):
     value = os.fspath(path)
@@ -49,10 +53,29 @@ def _temporary_data_dir():
     )
 
 
-def create_cea(*, fuelName, oxName, **options):
+def create_cea(*, fuelName, oxName, custom_components=None, **options):
     import rocketcea.cea_obj as raw_cea
     from rocketcea.cea_obj_w_units import CEA_Obj
 
-    if getattr(sys, "frozen", False) or not _usable_path(raw_cea.get_rocketcea_data_dir()):
-        raw_cea.ROCKETCEA_DATA_DIR = _temporary_data_dir()
-    return CEA_Obj(fuelName=fuelName, oxName=oxName, **options)
+    definitions = custom_components or {}
+    roles = (
+        ("fuel", fuelName, raw_cea.fuelCards, raw_cea.add_new_fuel),
+        ("oxidizer", oxName, raw_cea.oxCards, raw_cea.add_new_oxidizer),
+    )
+    with _creation_lock:
+        if getattr(sys, "frozen", False) or not _usable_path(raw_cea.get_rocketcea_data_dir()):
+            raw_cea.ROCKETCEA_DATA_DIR = _temporary_data_dir()
+        selections = []
+        added = []
+        try:
+            for role, name, catalog, register in roles:
+                if name in definitions:
+                    name, card = component_card(name, definitions[name], role)
+                    register(name, card)
+                    added.append((catalog, name))
+                selections.append(name)
+            return CEA_Obj(fuelName=selections[0], oxName=selections[1], **options)
+        finally:
+            # CEA_Obj copies the card references into its own input deck.
+            for catalog, name in added:
+                del catalog[name]

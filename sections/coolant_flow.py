@@ -56,6 +56,9 @@ def select_coolant(config, operating, total_flow, mixture_ratio):
     if component not in ("fuel", "oxidizer"):
         raise ValueError('В cooling.flow.component выбери "fuel" или "oxidizer".')
     name = operating[component].strip()
+    if name in operating.get("custom_components", {}):
+        raise ValueError(f"Для компонента «{name}» задана карточка RocketCEA. "
+                         "Выбери охладитель из приложения А GRD.")
     coolant = COOLANT_NAMES.get(name.casefold())
     if coolant is None:
         names = ", ".join(APPENDIX_COOLANTS)

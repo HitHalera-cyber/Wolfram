@@ -18,6 +18,7 @@ from tkinter import filedialog, messagebox, ttk
 import tomlkit
 
 from sections.config import validate_config
+from sections.custom_components import component_card
 
 DEFAULT_CONFIG = Path(__file__).with_name("variant.toml").resolve()
 BG = "#eaf0f5"
@@ -62,6 +63,8 @@ class Field:
             if self.required and not value:
                 raise ValueError(f"Заполни поле «{self.label}».")
             return value
+        if not value and not self.required:
+            return None
         if self.kind is list:
             try:
                 result = [float(part.replace(",", ".")) for part in value.split(";")]
@@ -90,6 +93,7 @@ FORM = (
             Field("vacuum_thrust_n", "Тяга в пустоте P_п, Н"),
             Field("chamber_pressure_pa", "Давление в камере p_кс, МПа", scale=1e6),
             Field("exit_pressure_pa", "Давление на срезе pₐ, МПа", scale=1e6),
+            Field("mixture_ratio", "Фиксированное K_m (по желанию)", required=False),
             Field("mixture_ratio_bounds", "Границы подбора K_m (мин.; макс.)", list),
         )),
     )),
@@ -431,7 +435,9 @@ class DesktopApp:
                                       wraplength=165 if one_column else 205)
                     label.grid(row=row, column=0, sticky="w", padx=(0, 10), pady=4)
                     key = f"{path}.{field.key}"
-                    choices = list(field.choices) if field.choices else self.propellants.get(key)
+                    choices = list(field.choices) if field.choices else None
+                    if path == "operating" and field.key in ("fuel", "oxidizer"):
+                        choices = self.component_choices(key)
                     if choices:
                         widget = ttk.Combobox(group, textvariable=variable, values=choices,
                                               state="readonly", width=13 if one_column else 16)
@@ -443,11 +449,82 @@ class DesktopApp:
                         variable.trace_add("write", self.invalidate_geometry)
                     if path == "cooling" and field.key == "passage_type":
                         variable.trace_add("write", self.refresh_passage)
+                if path == "operating":
+                    buttons = ttk.Frame(group)
+                    buttons.grid(row=len(fields), columnspan=2, sticky="w", pady=(8, 0))
+                    for role, title in (("fuel", "Своё горючее…"), ("oxidizer", "Свой окислитель…")):
+                        ttk.Button(buttons, text=title, command=lambda role=role: self.edit_component(role)).pack(
+                            side="left", padx=(0, 6),
+                        )
             if one_column:
                 self.add_preview_button(columns[0], "Построить геометрию")
             elif groups[0][1] == "operating":
                 self.build_core_readout(columns[1])
         self.refresh_passage()
+
+    def component_choices(self, field_key):
+        custom = self.document["operating"].get("custom_components", {})
+        return sorted(set(self.propellants.get(field_key, ())) | set(custom), key=str.casefold)
+
+    def edit_component(self, role):
+        key = f"operating.{role}"
+        selection = self.fields[key][1]
+        custom = self.document["operating"].get("custom_components", {})
+        original = selection.get()
+        current = custom.get(original, {})
+        fields = (
+            Field("name", "Название", str, default=original if current else ""),
+            Field("formula", "Химическая формула", str),
+            Field("enthalpy_kj_mol", "Энтальпия образования ΔHf, кДж/моль"),
+            Field("temperature_k", "Температура для ΔHf, К", default="298.15"),
+        )
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Компонент RocketCEA")
+        dialog.transient(self.root)
+        dialog.grab_set()
+        form = ttk.Frame(dialog, padding=16)
+        form.pack(fill="both", expand=True)
+        form.columnconfigure(1, weight=1)
+        inputs = {}
+        first_entry = None
+        for row, field in enumerate(fields):
+            ttk.Label(form, text=field.label).grid(row=row, column=0, sticky="w", padx=(0, 12), pady=4)
+            value = tk.StringVar(value=str(current.get(field.key, field.default)))
+            entry = ttk.Entry(form, textvariable=value, width=22)
+            entry.grid(row=row, column=1, sticky="ew", pady=4)
+            inputs[field.key] = value
+            if first_entry is None:
+                first_entry = entry
+
+        def apply(event=None):
+            try:
+                definition = {field.key: field.parse(inputs[field.key].get()) for field in fields}
+                name = definition.pop("name")
+                if any(name.casefold() == known.casefold()
+                       for catalog in self.propellants.values() for known in catalog):
+                    raise ValueError("Это название уже есть в каталоге RocketCEA.")
+                if any(name.casefold() == known.casefold() for known in custom if known != original):
+                    raise ValueError("Выбери этот компонент в списке, чтобы изменить его.")
+                component_card(name, definition, role)
+            except ValueError as error:
+                messagebox.showerror("Проверь компонент", str(error), parent=dialog)
+                return
+            self.document["operating"].setdefault("custom_components", {})[name] = definition
+            for component_role in ("fuel", "oxidizer"):
+                field_key = f"operating.{component_role}"
+                widget = self.fields[field_key][3]
+                if isinstance(widget, ttk.Combobox):
+                    widget.configure(values=self.component_choices(field_key))
+            selection.set(name)
+            dialog.destroy()
+            self.status.set(f"Выбран компонент «{name}»")
+
+        ttk.Button(form, text="Применить", command=apply).grid(
+            row=len(fields), column=1, sticky="e", pady=(12, 0),
+        )
+        dialog.bind("<Return>", apply)
+        dialog.bind("<Escape>", lambda event: dialog.destroy())
+        first_entry.focus_set()
 
     def add_preview_button(self, parent, label):
         button = ttk.Button(parent, text=label, command=self.start_geometry_preview)
@@ -534,7 +611,11 @@ class DesktopApp:
                 value = field.parse(text)
             except ValueError as error:
                 raise ValueError(f"{key} — {error}") from error
-            table_at(document, path)[name] = value
+            table = table_at(document, path)
+            if value is None:
+                table.pop(name, None)
+            else:
+                table[name] = value
         if validate:
             validate_config(document.unwrap())
         return document

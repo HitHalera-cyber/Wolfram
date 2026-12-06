@@ -3,6 +3,8 @@
 import math
 import tomllib
 
+from .custom_components import component_card
+
 
 def _fields(table, path, *, numbers="", strings="", integers="", booleans="", arrays="",
             optional_strings="", optional_numbers="", optional_booleans=""):
@@ -54,12 +56,21 @@ def validate_config(config):
     _fields(table("files"), "files", strings="output", optional_strings="excel_report mesh_plot")
     operating = table("operating")
     _fields(operating, "operating", strings="fuel oxidizer",
-            numbers="vacuum_thrust_n chamber_pressure_pa exit_pressure_pa", arrays="mixture_ratio_bounds")
+            numbers="vacuum_thrust_n chamber_pressure_pa exit_pressure_pa", arrays="mixture_ratio_bounds",
+            optional_numbers="mixture_ratio")
+    if "mixture_ratio" in operating and operating["mixture_ratio"] <= 0:
+        raise ValueError("Фиксированное массовое отношение O/F должно быть больше нуля.")
+    components = table("operating.custom_components", operating, required=False)
+    if components is not None:
+        for name, definition in components.items():
+            component_card(name, definition, "fuel")
     bounds = operating["mixture_ratio_bounds"]
     if len(bounds) != 2 or not all(type(value) in (int, float) and math.isfinite(value) for value in bounds):
         raise ValueError("Поле operating.mixture_ratio_bounds должно содержать два конечных числа.")
     core = table("operating.core", operating, required=False)
     if core is not None:
+        if "mixture_ratio" in operating:
+            raise ValueError("Для фиксированного O/F с расчётом ядра RocketCEA удали блок [operating.core].")
         _fields(core, "operating.core",
                 numbers="temperature_k mixture_ratio stoichiometric_ratio excess_oxidizer mass_flow_kg_s gamma")
 

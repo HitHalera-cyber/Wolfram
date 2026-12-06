@@ -139,6 +139,15 @@ def _variant_inputs(config, chamber):
     limits = cooling.get("limits", {})
     radiation = config.get("radiation", {})
     core_source = "Заданные параметры" if "core" in operating else "RocketCEA"
+    custom_details = []
+    for role, label in (("fuel", "Горючее"), ("oxidizer", "Окислитель")):
+        component = operating.get("custom_components", {}).get(operating[role])
+        if component is not None:
+            custom_details.extend((
+                (f"{label} · химическая формула", "", "", component["formula"]),
+                (f"{label} · энтальпия образования", "ΔHf", "кДж/моль", component["enthalpy_kj_mol"]),
+                (f"{label} · температура для ΔHf", "T", "К", component.get("temperature_k", 298.15)),
+            ))
     groups = (
         ("Двигатель", (
             ("Окислитель", "", "", operating["oxidizer"]),
@@ -146,6 +155,7 @@ def _variant_inputs(config, chamber):
             ("Тяга в пустоте", "P_п", "кН", operating["vacuum_thrust_n"] / 1000),
             ("Давление в камере", "p_кс", "МПа", chamber.pressure_pa / 1e6),
             ("Давление на срезе", "p_a", "МПа", operating["exit_pressure_pa"] / 1e6),
+            *custom_details,
         )),
         ("Ядро · " + core_source, (
             ("Температура ядра", "T_кс", "К", chamber.temperature_k),

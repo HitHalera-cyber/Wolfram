@@ -134,6 +134,7 @@ def calculate_chamber(operating, geometry, *, include_radiation=False):
     try:
         cea = create_cea(
             oxName=operating["oxidizer"], fuelName=operating["fuel"],
+            custom_components=operating.get("custom_components"),
             pressure_units="Pa", temperature_units="K", isp_units="m/s", cstar_units="m/s",
         )
     except ImportError as error:
@@ -150,12 +151,14 @@ def calculate_chamber(operating, geometry, *, include_radiation=False):
 
     core = operating.get("core")
     if core is None:
-        optimum = minimize_scalar(
-            negative_impulse, bounds=(lower, upper), method="bounded", options={"xatol": 1e-4}
-        )
-        if not optimum.success:
-            raise ValueError("Не удалось подобрать соотношение компонентов в заданном диапазоне.")
-        ratio = float(optimum.x)
+        ratio = operating.get("mixture_ratio")
+        if ratio is None:
+            optimum = minimize_scalar(
+                negative_impulse, bounds=(lower, upper), method="bounded", options={"xatol": 1e-4}
+            )
+            if not optimum.success:
+                raise ValueError("Не удалось подобрать соотношение компонентов в заданном диапазоне.")
+            ratio = float(optimum.x)
     else:
         ratio, stoichiometric, excess, given_temperature, given_gamma, given_flow = (
             core[key] for key in ("mixture_ratio", "stoichiometric_ratio", "excess_oxidizer",
