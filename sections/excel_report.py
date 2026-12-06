@@ -122,12 +122,20 @@ def _write_profiles(book, rows, flow, boundaries):
         sheet.add_chart(chart, f"N{2 + 23 * index}")
 
 
-def _variant_inputs(config, chamber):
+def _variant_inputs(config, chamber, coolant_inlet):
     operating = config["operating"]
     cooling = config.get("cooling", {})
     inlet = cooling.get("inlet", {})
     inlet_pressure_pa = inlet.get("pressure_pa")
     flow = cooling.get("flow", {})
+    constant_properties = ()
+    if flow.get("properties_source", "constant") == "constant":
+        constant_properties = (
+            ("Плотность охладителя", "ρ", "кг/м³", coolant_inlet["coolant_density_kg_m3"]),
+            ("Вязкость охладителя", "μ", "Па·с", coolant_inlet["coolant_viscosity_pa_s"]),
+            ("Теплоёмкость охладителя", "c_p", "Дж/(кг·К)", coolant_inlet["coolant_cp_j_kg_k"]),
+            ("Теплопроводность охладителя", "λ", "Вт/(м·К)", coolant_inlet["coolant_conductivity_w_m_k"]),
+        )
     passage = cooling.get("passage_type", "rectangular")
     passage_names = {
         "rectangular": "Прямоугольные рёбра",
@@ -191,6 +199,7 @@ def _variant_inputs(config, chamber):
             ("Давление подачи", "p_охл,вх", "МПа",
              inlet_pressure_pa / 1e6 if inlet_pressure_pa is not None else None),
         )),
+        ("Постоянные свойства охладителя", constant_properties),
         ("Излучение", (
             ("Степень черноты стенки", "ε_ст", "", radiation.get("wall_emissivity")),
             ("Эквивалентная длина луча", "l_э", "м", radiation.get("equivalent_path_m")),
@@ -222,7 +231,7 @@ def write_cooling_workbook(path, rows, chamber_pressure_pa, *, checks=(), bounda
     if config is not None and chamber is not None:
         inputs = _write_sheet(
             book, "Исходные данные", ("Раздел", "Параметр", "Обозначение", "Ед.", "Значение"),
-            _variant_inputs(config, chamber),
+            _variant_inputs(config, chamber, flow[0]),
         )
         inputs.column_dimensions["A"].width = 28
         inputs.column_dimensions["B"].width = 37

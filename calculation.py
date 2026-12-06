@@ -178,12 +178,24 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
         if thermal is None:
             raise ValueError("Для проверки ограничений задай охлаждение и тепловой баланс.")
         checks = check_cooling_limits(rows, limits, chamber.pressure_pa)
-    if thermal is not None:
+    custom_coolant = (coolant_result is not None
+                      and coolant_result.name in config["operating"].get("custom_components", {}))
+    if thermal is not None and not custom_coolant:
         critical_check = check_outlet_critical_temperature(rows)
         checks.append(critical_check)
     method_notes = [
         ("Гидравлика", "§5.2 учитывает трение. Предел табл. 5.1 относится к давлению в камере."),
     ]
+    if custom_coolant and thermal is not None:
+        method_notes.append((
+            "Критическая температура охладителя",
+            "Критическая температура Tкр пользовательского вещества не задана.",
+        ))
+    if coolant_result is not None and coolant_result.friction_loss_pa >= inlet["pressure_pa"]:
+        method_notes.append((
+            "Давление подачи",
+            "Расчётные потери на трение исчерпывают давление подачи. Заданный расход недостижим.",
+        ))
     if cooling is not None and passage_type == "corrugated":
         method_notes.extend((
             ("Гофрированная проставка", "Продольные каналы. Шаг ребра равен половине шага волны. "

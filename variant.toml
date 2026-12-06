@@ -117,6 +117,7 @@ component = "fuel"
 # Доля расхода выбранного компонента через тракт, от 0 до 1.
 component_flow_fraction = 1.0
 properties_source = "appendix_a" # "constant" — значения из cooling.flow.properties
+# Для охладителя со своей карточкой RocketCEA задай constant и блок свойств с его именем.
 # Теплопроводность материала ребра, Вт/(м·К).
 rib_conductivity_w_m_k = 300.0
 # Абсолютная шероховатость стенок каналов, мм.

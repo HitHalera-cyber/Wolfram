@@ -56,30 +56,33 @@ def select_coolant(config, operating, total_flow, mixture_ratio):
     if component not in ("fuel", "oxidizer"):
         raise ValueError('В cooling.flow.component выбери "fuel" или "oxidizer".')
     name = operating[component].strip()
-    if name in operating.get("custom_components", {}):
-        raise ValueError(f"Для компонента «{name}» задана карточка RocketCEA. "
-                         "Выбери охладитель из приложения А GRD.")
+    custom = name in operating.get("custom_components", {})
+    source = config.get("properties_source", "constant")
+    if source not in ("constant", "appendix_a"):
+        raise ValueError('В cooling.flow.properties_source укажи "constant" или "appendix_a".')
+    if custom and source == "appendix_a":
+        raise ValueError(f"Для компонента «{name}» задай постоянные свойства охладителя.")
     coolant = COOLANT_NAMES.get(name.casefold())
-    if coolant is None:
+    if coolant is None and not custom:
         names = ", ".join(APPENDIX_COOLANTS)
         raise ValueError(f"{name!r} отсутствует в списке охладителей приложения А: {names}.")
     fraction = config.get("component_flow_fraction", config.get("fuel_flow_fraction", 1.0))
     if type(fraction) not in (int, float) or not math.isfinite(fraction) or not 0 < fraction <= 1:
         raise ValueError("Доля расхода охладителя должна быть больше 0 и не больше 1.")
 
-    catalog = config.get("properties")
-    if catalog is None:
-        # A legacy variant can still contain the original inline fuel properties.
-        catalog = {config["fuel"]: config} if "fuel" in config and component == "fuel" else {}
-    properties_by_name = {key.casefold(): values for key, values in catalog.items()}
-    properties = properties_by_name.get(name.casefold(), properties_by_name.get(coolant.casefold()))
-    source = config.get("properties_source", "constant")
-    if source not in ("constant", "appendix_a"):
-        raise ValueError('В cooling.flow.properties_source укажи "constant" или "appendix_a".')
-    if source == "appendix_a":
-        properties = None
-    elif properties is None:
-        raise ValueError(f'В cooling.flow.properties."{name}" задай свойства выбранного охладителя.')
+    properties = None
+    if source == "constant":
+        catalog = config.get("properties")
+        if catalog is None:
+            # A legacy variant can still contain the original inline fuel properties.
+            catalog = {config["fuel"]: config} if "fuel" in config and component == "fuel" else {}
+        properties_by_name = {key.casefold(): values for key, values in catalog.items()}
+        properties = properties_by_name.get(name.casefold())
+        if properties is None and not custom:
+            properties = properties_by_name.get(coolant.casefold())
+        if not isinstance(properties, dict) or any(key not in properties for key in PROPERTY_KEYS):
+            raise ValueError(f'В cooling.flow.properties."{name}" задай плотность, вязкость, '
+                             "удельную теплоёмкость и теплопроводность охладителя.")
 
     component_flow = total_flow / (1 + mixture_ratio)
     if component == "oxidizer":
