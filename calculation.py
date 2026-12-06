@@ -38,12 +38,17 @@ class ThermalResult:
 
 
 @dataclass(frozen=True)
-class CalculationResult:
+class CalculationGeometry:
     chamber: "ChamberResult"
+    contour: list[tuple[float, float, str]]
     rows: list[dict]
     boundaries: list[tuple[float, str]]
     passage_type: str | None
     inlet: dict | None
+
+
+@dataclass(frozen=True)
+class CalculationResult(CalculationGeometry):
     coolant: CoolantResult | None
     thermal: ThermalResult | None
     chamber_radiative_flux_w_m2: float | None
@@ -53,6 +58,48 @@ class CalculationResult:
     csv_path: Path
     excel_path: Path | None
     mesh_plot_path: Path | None
+
+
+def _calculate_geometry(config, *, include_radiation=False):
+    mesh = mesh_from_config(config["mesh"])
+
+    from chamber import calculate_chamber
+
+    chamber = calculate_chamber(
+        config["operating"], config["geometry"], include_radiation=include_radiation,
+    )
+    contour = chamber.contour
+    boundaries = []
+    passage = None
+    passage_type = None
+    cooling = config.get("cooling")
+    inlet = cooling.get("inlet") if cooling is not None else None
+    if cooling is not None:
+        boundaries = section_boundaries(contour, cooling["sections"])
+        throat_diameter = 2 * min(radius for _, radius, _ in contour)
+        passage_type = cooling.get("passage_type", "rectangular")
+        if passage_type == "annular":
+            passage = AnnularPassage.from_config(cooling)
+        else:
+            passage_class = CorrugatedInsert if passage_type == "corrugated" else RectangularRibs
+            passage = passage_class.from_config(cooling, throat_diameter)
+            contour = passage.mark_pitch_transitions(contour)
+    rows = make_sections(
+        contour, None, None, chamber.temperature_k, chamber.pressure_pa,
+        chamber.gamma, chamber.gas_constant, mesh=mesh,
+    )
+    if cooling is not None:
+        add_cooling_geometry(rows, passage, boundaries)
+    if inlet is not None:
+        add_coolant_inlet(rows, inlet)
+    return CalculationGeometry(chamber, contour, rows, boundaries, passage_type, inlet), passage
+
+
+def preview_geometry(config) -> CalculationGeometry:
+    """Calculate the chamber and all mesh sections without writing reports."""
+    validate_config(config)
+    geometry, _ = _calculate_geometry(config)
+    return geometry
 
 
 def run_calculation(config, *, output_dir, config_path=None) -> CalculationResult:
@@ -78,17 +125,7 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
     excel = output_dir / excel_name if excel_name else None
     if excel is not None and (excel.suffix.lower() != ".xlsx" or excel.resolve() in inputs | {output.resolve()}):
         raise ValueError("Для отчёта Excel укажи отдельный выходной файл .xlsx.")
-    mesh = mesh_from_config(config["mesh"])
-
-    from chamber import calculate_chamber
-
     radiation = config.get("radiation")
-    chamber = calculate_chamber(
-        config["operating"], config["geometry"], include_radiation=radiation is not None,
-    )
-    contour = chamber.contour
-    boundaries = []
-    passage_type = None
     coolant_result = None
     thermal_summary = None
     chamber_radiative_flux = None
@@ -106,26 +143,11 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
         raise ValueError("Для теплового баланса задай свойства охладителя в cooling.flow.")
     if radiation is not None and thermal is not None and layer is None:
         raise ValueError("Для совместного расчёта излучения и конвекции задай cooling.near_wall_layer.")
-    if cooling is not None:
-        boundaries = section_boundaries(contour, cooling["sections"])
-        throat_diameter = 2 * min(radius for _, radius, _ in contour)
-        passage_type = cooling.get("passage_type", "rectangular")
-        if passage_type == "annular":
-            passage = AnnularPassage.from_config(cooling)
-        else:
-            passage_class = CorrugatedInsert if passage_type == "corrugated" else RectangularRibs
-            passage = passage_class.from_config(cooling, throat_diameter)
-            contour = passage.mark_pitch_transitions(contour)
-    rows = make_sections(
-        contour, None, None, chamber.temperature_k, chamber.pressure_pa,
-        chamber.gamma, chamber.gas_constant, mesh=mesh,
-    )
+    geometry, passage = _calculate_geometry(config, include_radiation=radiation is not None)
+    chamber, contour, rows = geometry.chamber, geometry.contour, geometry.rows
+    boundaries, passage_type, inlet = geometry.boundaries, geometry.passage_type, geometry.inlet
     if radiation is not None:
         chamber_radiative_flux = add_radiation(rows, radiation, chamber)
-    if cooling is not None:
-        add_cooling_geometry(rows, passage, boundaries)
-    if inlet is not None:
-        add_coolant_inlet(rows, inlet)
     if flow_settings is not None:
         coolant_name, coolant_flow, coolant_properties = select_coolant(
             flow_settings, config["operating"], chamber.mass_flow_kg_s, chamber.mixture_ratio,
@@ -218,7 +240,7 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
         save_mesh_plot(plot, contour, rows, boundaries=boundaries, inlet=inlet)
 
     return CalculationResult(
-        chamber=chamber, rows=rows, boundaries=boundaries, passage_type=passage_type,
+        chamber=chamber, contour=contour, rows=rows, boundaries=boundaries, passage_type=passage_type,
         inlet=inlet.copy() if inlet is not None else None, coolant=coolant_result, thermal=thermal_summary,
         chamber_radiative_flux_w_m2=chamber_radiative_flux, head_note=head_note,
         checks=checks, critical_check=critical_check, csv_path=output.resolve(),

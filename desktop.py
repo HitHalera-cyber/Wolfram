@@ -9,6 +9,7 @@ import sys
 import tempfile
 import tkinter as tk
 import traceback
+from collections.abc import MutableMapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -44,6 +45,8 @@ class Field:
     def display(self, value):
         if self.choices:
             return next((caption for caption, stored in self.choices.items() if stored == value), value)
+        if self.kind is list:
+            return "; ".join(map(str, value))
         return str(value)
 
     def parse(self, text):
@@ -56,6 +59,14 @@ class Field:
             if self.required and not value:
                 raise ValueError(f"Заполни поле «{self.label}».")
             return value
+        if self.kind is list:
+            try:
+                result = [float(part.replace(",", ".")) for part in value.split(";")]
+                if len(result) == 2 and all(map(math.isfinite, result)) and 0 < result[0] < result[1]:
+                    return result
+            except ValueError:
+                pass
+            raise ValueError(f"В поле «{self.label}» нужны две возрастающие границы больше нуля через точку с запятой.")
         try:
             number = self.kind(value.replace(",", "."))
             if math.isfinite(number):
@@ -69,94 +80,85 @@ class Field:
 FORM = (
     ("Двигатель", (
         ("Основные данные", "operating", (
-            Field("engine_type", "Тип двигателя", str, required=False),
-            Field("stage", "Вариант / ступень", str, required=False),
-            Field("fuel", "Горючее · карточка RocketCEA", str),
-            Field("oxidizer", "Окислитель · карточка RocketCEA", str),
-            Field("vacuum_thrust_n", "Тяга в пустоте, Н"),
-            Field("chamber_pressure_pa", "Давление в камере, Па"),
-            Field("exit_pressure_pa", "Давление на срезе, Па"),
-        )),
-        ("Заданные параметры ядра", "operating.core", (
-            Field("temperature_k", "Температура торможения, К"),
-            Field("mixture_ratio", "Массовое отношение O/F"),
-            Field("stoichiometric_ratio", "Стехиометрическое O/F"),
-            Field("excess_oxidizer", "Коэффициент избытка окислителя"),
-            Field("mass_flow_kg_s", "Расход компонентов, кг/с"),
-            Field("gamma", "Показатель адиабаты"),
+            Field("fuel", "Горючее", str),
+            Field("oxidizer", "Окислитель", str),
+            Field("vacuum_thrust_n", "Тяга в пустоте P_п, Н"),
+            Field("chamber_pressure_pa", "Давление в камере p_кс, Па"),
+            Field("exit_pressure_pa", "Давление на срезе pₐ, Па"),
+            Field("mixture_ratio_bounds", "Границы подбора K_m (мин.; макс.)", list),
         )),
     )),
     ("Камера и сетка", (
         ("Геометрия камеры", "geometry", (
-            Field("chamber_area_ratio", "Отношение площадей камеры и горла"),
-            Field("characteristic_length_m", "Характеристическая длина, м"),
-            Field("chamber_rounding_ratio", "Относительный радиус у камеры"),
-            Field("throat_rounding_ratio", "Относительный радиус у горла"),
+            Field("chamber_area_ratio", "Отношение площадей F_кс/F_кр"),
+            Field("characteristic_length_m", "Характеристическая длина L*, м"),
+            Field("chamber_rounding_ratio", "Радиус скругления R_вх/r_кс"),
+            Field("throat_rounding_ratio", "Радиус скругления R_кр/r_кр"),
             Field("conical_contraction", "Коническая вставка", choices={"Да": True, "Нет": False}),
-            Field("contraction_angle_deg", "Угол сужения, °"),
-            Field("exit_angle_deg", "Угол на срезе, °"),
+            Field("contraction_angle_deg", "Угол входа β_вх, °"),
+            Field("exit_angle_deg", "Угол выхода βₐ, °"),
         )),
-        ("Сгущение у горла", "mesh", (
-            Field("base_step_m", "Базовый шаг, м"),
-            Field("growth_ratio", "Коэффициент роста шага"),
+        ("Сгущение у критического сечения", "mesh", (
+            Field("base_step_m", "Базовый шаг Δx, м"),
+            Field("growth_ratio", "Коэффициент роста шага сетки"),
             Field("throat_layers", "Число шагов сгущения", int),
         )),
     )),
     ("Охлаждение", (
         ("Геометрия тракта", "cooling", (
             Field("passage_type", "Тип тракта", choices=PASSAGES, default="Прямоугольные рёбра"),
-            Field("wall_mm", "Толщина огневой стенки, мм"),
-            Field("channel_height_mm", "Высота канала или зазора, мм"),
-            Field("rib_thickness_mm", "Толщина ребра или листа, мм"),
-            Field("throat_min_pitch_mm", "Минимальный шаг у горла, мм"),
-            Field("max_pitch_mm", "Предельный шаг, мм"),
-            Field("corrugation_angle_deg", "Поперечный угол гофра, °"),
+            Field("wall_mm", "Толщина огневой стенки δ_ст, мм"),
+            Field("channel_height_mm", "Высота канала или зазора h, мм"),
+            Field("rib_thickness_mm", "Толщина ребра или листа δ_р, мм"),
+            Field("throat_min_pitch_mm", "Шаг в критическом сечении t_N,min, мм"),
+            Field("max_pitch_mm", "Предельный шаг t_N,max, мм"),
+            Field("corrugation_angle_deg", "Поперечный угол гофра γ_гоф, °"),
         )),
         ("Подача охладителя", "cooling.inlet", (
             Field("at", "Место подачи", choices={"Срез · противоток": "срез", "Головка · прямоток": "головка"}),
-            Field("temperature_k", "Температура подачи, К"),
-            Field("pressure_pa", "Давление подачи, Па"),
+            Field("temperature_k", "Температура подачи T_охл,вх, К"),
+            Field("pressure_pa", "Давление подачи p_охл,вх, Па"),
         )),
         ("Охладитель", "cooling.flow", (
             Field("component", "Компонент", choices={"Горючее": "fuel", "Окислитель": "oxidizer"}, default="Горючее"),
-            Field("component_flow_fraction", "Доля расхода компонента", default="1.0"),
+            Field("component_flow_fraction", "Доля расхода ṁ_охл/ṁ_комп", default="1.0"),
             Field("properties_source", "Источник свойств",
                   choices={"Приложение А": "appendix_a", "Постоянные значения": "constant"},
                   default="Постоянные значения"),
-            Field("rib_conductivity_w_m_k", "Теплопроводность рёбер, Вт/(м·К)"),
-            Field("roughness_mm", "Абсолютная шероховатость, мм"),
+            Field("rib_conductivity_w_m_k", "Теплопроводность рёбер λ_р, Вт/(м·К)"),
+            Field("roughness_mm", "Абсолютная шероховатость Δ, мм"),
         )),
     )),
     ("Теплообмен", (
         ("Стенка", "cooling.thermal", (
             Field("convection_model", "Формула конвекции",
                   choices={"(4.4) · местная": "4.4", "(4.2) · интегральная": "4.2"}, default="(4.4) · местная"),
-            Field("wall_conductivity_w_m_k", "Теплопроводность стенки, Вт/(м·К)"),
+            Field("wall_conductivity_w_m_k", "Теплопроводность стенки λ_ст, Вт/(м·К)"),
         )),
         ("Пристеночный слой", "cooling.near_wall_layer", (
-            Field("temperature_k", "Температура торможения, К"),
-            Field("mixture_ratio", "Массовое отношение O/F"),
-            Field("excess_oxidizer", "Коэффициент избытка окислителя"),
-            Field("cp_gas_j_kg_k", "Теплоёмкость газа, Дж/(кг·К)"),
-            Field("cp_at_wall_j_kg_k", "Теплоёмкость у стенки, Дж/(кг·К)"),
-            Field("gas_constant_j_kg_k", "Газовая постоянная, Дж/(кг·К)"),
-            Field("viscosity_pa_s", "Динамическая вязкость, Па·с"),
-            Field("prandtl", "Число Прандтля"),
-            Field("nonisobaric_factor", "Коэффициент неизобаричности"),
+            Field("temperature_k", "Температура торможения T_0г, К"),
+            Field("mixture_ratio", "Массовое отношение K_m,ст"),
+            Field("excess_oxidizer", "Коэффициент избытка α_ок,ст"),
+            Field("cp_gas_j_kg_k", "Теплоёмкость газа c_p,г, Дж/(кг·К)"),
+            Field("cp_at_wall_j_kg_k", "Теплоёмкость у стенки c_p,г.ст, Дж/(кг·К)"),
+            Field("gas_constant_j_kg_k", "Газовая постоянная R_г, Дж/(кг·К)"),
+            Field("viscosity_pa_s", "Динамическая вязкость μ_г, Па·с"),
+            Field("prandtl", "Число Прандтля Pr"),
+            Field("nonisobaric_factor", "Коэффициент неизобаричности ε_неиз"),
         )),
         ("Излучение", "radiation", (
-            Field("wall_emissivity", "Степень черноты стенки"),
-            Field("equivalent_path_m", "Эквивалентная длина луча, м"),
-            Field("layer_transmission", "Пропускание пристеночного слоя"),
-            Field("head_transition_m", "Длина перехода у головки, м"),
+            Field("wall_emissivity", "Степень черноты стенки ε_ст"),
+            Field("equivalent_path_m", "Эквивалентная длина луча l_э, м"),
+            Field("layer_transmission", "Ослабление излучения слоем φ"),
+            Field("head_transition_m", "Координата конца перехода x, м"),
         )),
     )),
     ("Пределы и файлы", (
         ("Допустимые значения", "cooling.limits", (
-            Field("wall_gas_max_k", "Горячая сторона стенки, К"),
-            Field("wall_coolant_max_k", "Холодная сторона стенки, К"),
-            Field("coolant_max_k", "Температура охладителя, К"),
-            Field("pressure_loss_max_percent", "Потери от давления в камере, %"),
+            Field("wall_gas_max_k", "Предел горячей стенки T_ст.г.доп, К"),
+            Field("wall_coolant_max_k", "Предел холодной стенки T_ст.охл.доп, К"),
+            Field("coolant_max_k", "Предел охладителя T_охл.доп, К"),
+            Field("pressure_loss_max_percent", "Допустимые потери Δp_доп, %"),
         )),
         ("Имена отчётов", "files", (
             Field("output", "Таблица сечений · CSV", str),
@@ -165,6 +167,24 @@ FORM = (
         )),
     )),
 )
+
+
+CORE_OUTPUTS = (
+    ("temperature_k", "Температура ядра T_кс, К", ".2f"),
+    ("stoichiometric_ratio", "Стехиометрическое K_m,стех", ".4f"),
+    ("excess_oxidizer", "Коэффициент избытка α_ок", ".4f"),
+    ("mixture_ratio", "Массовое отношение K_m (O/F)", ".4f"),
+    ("mass_flow_kg_s", "Расход топлива ṁ_т, кг/с", ".2f"),
+    ("gamma", "Показатель адиабаты k", ".4f"),
+)
+
+FORM_NOTES = {
+    "cooling.inlet": "§5.2, рис. 5.2: направление выбирают по схеме подачи.",
+    "cooling.flow": "Стр. 55: Δ для меди 0,0015–0,01 мм, для стали 0,02–0,10 мм.",
+    "cooling.near_wall_layer": "Табл. 5.1 и формулы (4.2)–(4.4): свойства газа в пристеночном слое.",
+    "radiation": "Рис. 4.7: излучательная способность газов по номограммам. "
+                 "В форме задаются параметры стенки, луча и пристеночного слоя.",
+}
 
 
 def table_at(document, path):
@@ -194,10 +214,23 @@ def write_calculation_error():
     return path
 
 
-def load_variant(path):
-    document = tomlkit.parse(path.read_text(encoding="utf-8-sig"))
+def parse_desktop_variant(text):
+    document = tomlkit.parse(text)
+    operating = document.get("operating")
+    if isinstance(operating, MutableMapping):
+        operating.pop("core", None)
     validate_config(document.unwrap())
     return document
+
+
+def load_variant(path):
+    return parse_desktop_variant(path.read_text(encoding="utf-8-sig"))
+
+
+def geometry_preview(config):
+    from calculation import preview_geometry
+
+    return preview_geometry(config)
 
 
 def save_variant(document, path):
@@ -221,6 +254,12 @@ class DesktopApp:
         self.saved_text = tomlkit.dumps(self.document)
         self.executor = ThreadPoolExecutor(max_workers=1)
         self.job = None
+        self.preview_job = False
+        self.propellants = self.load_propellants()
+        self.core_values = {key: tk.StringVar(value="—") for key, _, _ in CORE_OUTPUTS}
+        self.preview_buttons = []
+        self.plot_canvas = None
+        self.geometry_is_current = False
         self.title = tk.StringVar()
         self.folder = tk.StringVar(value=str(self.source_path.parent))
         self.status = tk.StringVar(value="Готово к расчёту")
@@ -237,6 +276,15 @@ class DesktopApp:
         self.configure_styles()
         self.build_window()
         self.populate()
+
+    @staticmethod
+    def load_propellants():
+        try:
+            from rocketcea.input_cards import fuelCards, oxCards
+        except ImportError:
+            return {}
+        return {"operating.fuel": sorted(fuelCards, key=str.casefold),
+                "operating.oxidizer": sorted(oxCards, key=str.casefold)}
 
     def configure_styles(self):
         style = ttk.Style(self.root)
@@ -290,7 +338,21 @@ class DesktopApp:
         for label, groups in FORM:
             tab = ttk.Frame(self.notebook)
             self.notebook.add(tab, text=label)
-            self.form_tabs.append((tab, groups))
+            page = tab
+            one_column = label == "Камера и сетка"
+            if one_column:
+                panes = ttk.Panedwindow(tab, orient="horizontal")
+                panes.pack(fill="both", expand=True)
+                inputs = ttk.Frame(panes, width=380)
+                self.plot_frame = ttk.Frame(panes, padding=(4, 8, 8, 8))
+                panes.add(inputs, weight=1)
+                panes.add(self.plot_frame, weight=2)
+                self.plot_notice = ttk.Label(
+                    self.plot_frame, text="Построй геометрию, чтобы показать контур и сечения.",
+                    wraplength=310,
+                )
+                tab = inputs
+            self.form_tabs.append((page, tab, groups, one_column))
         self.results = ttk.Frame(self.notebook, padding=16)
         self.notebook.add(self.results, text="Результаты")
         self.build_results()
@@ -333,7 +395,11 @@ class DesktopApp:
     def populate(self):
         self.title.set(self.source_path.name)
         self.fields.clear()
-        for tab, groups in self.form_tabs:
+        self.preview_buttons.clear()
+        for value in self.core_values.values():
+            value.set("—")
+        self.reset_geometry_plot()
+        for page, tab, groups, one_column in self.form_tabs:
             for child in tab.winfo_children():
                 child.destroy()
             canvas = tk.Canvas(tab, background=BG, highlightthickness=0)
@@ -347,15 +413,15 @@ class DesktopApp:
             form.bind("<Configure>", lambda event, view=canvas: view.configure(scrollregion=view.bbox("all")))
             canvas.bind("<Configure>", lambda event, view=canvas, item=window:
                         view.itemconfigure(item, width=event.width))
-            columns = [ttk.Frame(form), ttk.Frame(form)]
+            columns = [ttk.Frame(form) for _ in range(1 if one_column else 2)]
             for index, column in enumerate(columns):
                 column.grid(row=0, column=index, sticky="new", padx=7)
-            column_rows = [0, 0]
+            column_rows = [0] * len(columns)
             for heading, path, fields in groups:
                 table = table_at(self.document, path)
                 if table is None or (path == "mesh" and table.get("method") != "graded"):
                     continue
-                index = min(range(2), key=column_rows.__getitem__)
+                index = min(range(len(columns)), key=column_rows.__getitem__)
                 group = ttk.LabelFrame(columns[index], text=heading, style="Section.TLabelframe", padding=12)
                 group.pack(fill="x", pady=(0, 12))
                 group.columnconfigure(1, weight=1)
@@ -366,18 +432,87 @@ class DesktopApp:
                     if path == "cooling.flow" and field.key == "component_flow_fraction" and value is None:
                         initial = str(table.get("fuel_flow_fraction", 1.0))
                     variable = tk.StringVar(value=initial)
-                    label = ttk.Label(group, text=field.label, style="Form.TLabel", wraplength=205)
+                    label = ttk.Label(group, text=field.label, style="Form.TLabel",
+                                      wraplength=165 if one_column else 205)
                     label.grid(row=row, column=0, sticky="w", padx=(0, 10), pady=4)
-                    if field.choices:
-                        widget = ttk.Combobox(group, textvariable=variable, values=list(field.choices),
-                                              state="readonly", width=16)
+                    key = f"{path}.{field.key}"
+                    choices = list(field.choices) if field.choices else self.propellants.get(key)
+                    if choices:
+                        widget = ttk.Combobox(group, textvariable=variable, values=choices,
+                                              state="readonly", width=13 if one_column else 16)
                     else:
-                        widget = ttk.Entry(group, textvariable=variable, width=16)
+                        widget = ttk.Entry(group, textvariable=variable, width=13 if one_column else 16)
                     widget.grid(row=row, column=1, sticky="ew", pady=4)
-                    self.fields[f"{path}.{field.key}"] = (field, variable, initial, widget, tab, label)
+                    self.fields[key] = (field, variable, initial, widget, page, label)
+                    if path in ("operating", "geometry", "mesh", "cooling", "cooling.inlet"):
+                        variable.trace_add("write", self.invalidate_geometry)
                     if path == "cooling" and field.key == "passage_type":
                         variable.trace_add("write", self.refresh_passage)
+                if path in FORM_NOTES:
+                    ttk.Label(group, text=FORM_NOTES[path], style="Form.TLabel", wraplength=350).grid(
+                        row=len(fields), columnspan=2, sticky="w", pady=(8, 0),
+                    )
+            if one_column:
+                self.add_preview_button(columns[0], "Построить геометрию")
+            elif groups[0][1] == "operating":
+                self.build_core_readout(columns[1])
         self.refresh_passage()
+
+    def add_preview_button(self, parent, label):
+        button = ttk.Button(parent, text=label, command=self.start_geometry_preview)
+        button.pack(anchor="w", pady=(8, 0))
+        self.preview_buttons.append(button)
+
+    def build_core_readout(self, parent):
+        frame = ttk.LabelFrame(parent, text="Параметры ядра · RocketCEA", style="Section.TLabelframe", padding=12)
+        frame.pack(fill="x")
+        frame.columnconfigure(1, weight=1)
+        for row, (key, label, _) in enumerate(CORE_OUTPUTS):
+            ttk.Label(frame, text=label, style="Form.TLabel", wraplength=250).grid(
+                row=row, column=0, sticky="w", padx=(0, 16), pady=5,
+            )
+            ttk.Label(frame, textvariable=self.core_values[key], style="Form.TLabel").grid(
+                row=row, column=1, sticky="w", pady=5,
+            )
+        self.add_preview_button(parent, "Рассчитать ядро")
+
+    def reset_geometry_plot(self):
+        if self.plot_canvas is not None:
+            self.plot_canvas.get_tk_widget().pack_forget()
+            self.plot_toolbar.pack_forget()
+        self.geometry_is_current = False
+        self.plot_notice.pack(padx=12, pady=25)
+
+    def invalidate_geometry(self, *_):
+        if self.geometry_is_current:
+            self.reset_geometry_plot()
+            for value in self.core_values.values():
+                value.set("—")
+            self.status.set("Исходные данные изменились. Обнови геометрию.")
+
+    def show_geometry(self, geometry):
+        from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
+        from sections.mesh_plot import build_mesh_figure
+
+        for key, _, precision in CORE_OUTPUTS:
+            self.core_values[key].set(format(getattr(geometry.chamber, key), precision))
+        figure = build_mesh_figure(geometry.contour, geometry.rows, boundaries=geometry.boundaries, inlet=geometry.inlet)
+        self.plot_notice.pack_forget()
+        if self.plot_canvas is None:
+            figure.set_size_inches(6.4, 4.5)
+            self.plot_canvas = FigureCanvasTkAgg(figure, master=self.plot_frame)
+            self.plot_toolbar = NavigationToolbar2Tk(self.plot_canvas, self.plot_frame, pack_toolbar=False)
+        else:
+            width, height = self.plot_canvas.figure.get_size_inches()
+            figure.set_size_inches(width, height)
+            figure.set_dpi(self.plot_canvas.figure.dpi)
+            self.plot_canvas.figure = figure
+            figure.set_canvas(self.plot_canvas)
+            self.plot_toolbar.update()
+        self.plot_toolbar.pack(side="bottom", fill="x")
+        self.plot_canvas.get_tk_widget().pack(fill="both", expand=True)
+        self.plot_canvas.draw()
+        self.geometry_is_current = True
 
     def refresh_passage(self, *_):
         item = self.fields.get("cooling.passage_type")
@@ -491,8 +626,7 @@ class DesktopApp:
 
         def apply():
             try:
-                document = tomlkit.parse(editor.get("1.0", "end-1c"))
-                validate_config(document.unwrap())
+                document = parse_desktop_variant(editor.get("1.0", "end-1c"))
             except (ValueError, tomlkit.exceptions.ParseError) as error:
                 messagebox.showerror("Проверь настройки", str(error), parent=dialog)
                 return
@@ -510,6 +644,18 @@ class DesktopApp:
         if folder:
             self.folder.set(folder)
 
+    def start_geometry_preview(self):
+        try:
+            config = self.draft().unwrap()
+        except ValueError as error:
+            self.show_error(error)
+            return
+        self.preview_job = True
+        self.set_running(True)
+        self.status.set("Расчёт ядра и построение контура…")
+        self.job = self.executor.submit(geometry_preview, config)
+        self.root.after(70, self.poll_calculation)
+
     def start_calculation(self):
         try:
             if not self.folder.get().strip():
@@ -522,6 +668,7 @@ class DesktopApp:
             self.show_error(error)
             return
         self.clear_results()
+        self.preview_job = False
         self.set_running(True)
         self.status.set("Выполняется расчёт…")
         self.job = self.executor.submit(
@@ -530,7 +677,7 @@ class DesktopApp:
         self.root.after(70, self.poll_calculation)
 
     def set_running(self, running):
-        for button in (self.run_button, self.open_button, self.save_button, self.edit_button):
+        for button in (self.run_button, self.open_button, self.save_button, self.edit_button, *self.preview_buttons):
             button.configure(state="disabled" if running else "normal")
 
     def poll_calculation(self):
@@ -540,6 +687,7 @@ class DesktopApp:
         self.set_running(False)
         try:
             result = self.job.result()
+            self.show_geometry(result)
         except ImportError as error:
             path = write_calculation_error()
             detail = f" Полный журнал: {path}" if path is not None else f" {error}"
@@ -547,6 +695,9 @@ class DesktopApp:
             return
         except Exception as error:
             self.show_error(error)
+            return
+        if self.preview_job:
+            self.status.set(f"Геометрия построена · {len(result.rows)} сечений")
             return
         self.show_results(result)
         self.status.set(f"Расчёт завершён · {result.csv_path.parent}")
@@ -629,6 +780,7 @@ def verify_packaged_app(directory):
         save_variant(load_variant(DEFAULT_CONFIG), source)
         app = DesktopApp(root, source)
         result = run_desktop_calculation(app.draft().unwrap(), output_dir=directory, config_path=source)
+        app.show_geometry(result)
         app.show_results(result)
         from numpy import __version__ as numpy_version
         from numpy._core._multiarray_umath import __cpu_baseline__

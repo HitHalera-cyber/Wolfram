@@ -14,6 +14,7 @@ from sections.cea_support import create_cea
 @dataclass(frozen=True)
 class ChamberResult:
     mixture_ratio: float
+    stoichiometric_ratio: float
     excess_oxidizer: float
     exhaust_velocity_m_s: float
     mass_flow_kg_s: float
@@ -179,6 +180,7 @@ def calculate_chamber(operating, geometry, *, include_radiation=False):
         if not math.isfinite(equivalence_ratio) or equivalence_ratio <= 0:
             raise ValueError("RocketCEA вернул некорректный коэффициент состава смеси.")
         excess = 1 / equivalence_ratio
+        stoichiometric = ratio * equivalence_ratio
         mass_flow = thrust / velocity
     else:
         temperature, gamma, mass_flow = given_temperature, given_gamma, given_flow
@@ -194,8 +196,10 @@ def calculate_chamber(operating, geometry, *, include_radiation=False):
     fractions = {}
     if include_radiation:
         _, fractions = cea.get_SpeciesMoleFractions(Pc=pressure, MR=ratio, eps=eps)
+        # CEA prefixes reference species such as CO2 with an asterisk.
+        fractions = {name.lstrip("*"): values for name, values in fractions.items()}
     return ChamberResult(
-        ratio, excess, velocity, mass_flow, temperature, pressure, gamma,
+        ratio, stoichiometric, excess, velocity, mass_flow, temperature, pressure, gamma,
         8314.46261815324 / molar_mass, contour,
         float(fractions.get("H2O", (0.0, 0.0))[1]),
         float(fractions.get("CO2", (0.0, 0.0))[1]),

@@ -1,7 +1,7 @@
 """Save the axial mesh on the upper half of the chamber contour."""
 
 
-def save_mesh_plot(path, contour, rows, *, boundaries=(), inlet=None):
+def build_mesh_figure(contour, rows, *, boundaries=(), inlet=None):
     from matplotlib.figure import Figure
 
     x, radius, _ = zip(*contour)
@@ -39,4 +39,9 @@ def save_mesh_plot(path, contour, rows, *, boundaries=(), inlet=None):
     right = min(locations[-1], locations[throat] + margin)
     detail.set_xlim(left, right)
     detail.set_ylim(0, 1.15 * max(height for x, height in zip(locations, heights) if left <= x <= right))
+    return figure
+
+
+def save_mesh_plot(path, contour, rows, *, boundaries=(), inlet=None):
+    figure = build_mesh_figure(contour, rows, boundaries=boundaries, inlet=inlet)
     figure.savefig(path, dpi=160)

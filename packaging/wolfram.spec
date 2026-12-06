@@ -18,7 +18,7 @@ analysis = Analysis(
     [str(root / "desktop.py")],
     pathex=[str(root)],
     datas=datas,
-    hooksconfig={"matplotlib": {"backends": ["Agg"]}},
+    hooksconfig={"matplotlib": {"backends": ["Agg", "TkAgg"]}},
 )
 if sys.platform == "win32":
     # Windows 10 and 11 supply their own UCRT. Keep the separately redistributable
