@@ -1,5 +1,6 @@
 """Desktop form for editing a Wolfram variant and running the calculation."""
 
+import argparse
 import copy
 import math
 import os
@@ -7,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import tkinter as tk
+import traceback
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -580,16 +582,62 @@ class DesktopApp:
         self.root.destroy()
 
 
+def startup_variant():
+    if not getattr(sys, "frozen", False) or sys.platform != "win32":
+        return DEFAULT_CONFIG
+    documents = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Wolfram" / "Variants"
+    documents.mkdir(parents=True, exist_ok=True)
+    path = documents / DEFAULT_CONFIG.name
+    if not path.exists():
+        save_variant(load_variant(DEFAULT_CONFIG), path)
+    return path
+
+
+def verify_packaged_app(directory):
+    directory.mkdir(parents=True, exist_ok=True)
+    log = directory / "smoke-test.log"
+    root = None
+    try:
+        log.write_text("Starting Wolfram smoke test\n", encoding="utf-8")
+        root = tk.Tk()
+        root.withdraw()
+        source = directory / "variant.toml"
+        save_variant(load_variant(DEFAULT_CONFIG), source)
+        app = DesktopApp(root, source)
+        result = run_calculation(app.draft().unwrap(), output_dir=directory, config_path=source)
+        app.show_results(result)
+        for report in (result.csv_path, result.excel_path, result.mesh_plot_path):
+            if report is None or not report.is_file() or report.stat().st_size == 0:
+                raise RuntimeError(f"Missing report: {report}")
+        if len(result.rows) != 261 or result.thermal is None or len(result.checks) != 5:
+            raise RuntimeError("The bundled sample did not return the expected sections and checks.")
+        log.write_text(f"PASS: {len(result.rows)} sections, CSV, XLSX and PNG generated.\n", encoding="utf-8")
+        return 0
+    except Exception:
+        log.write_text(traceback.format_exc(), encoding="utf-8")
+        return 1
+    finally:
+        if root is not None:
+            root.destroy()
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--self-test", metavar="OUTPUT_DIR", type=Path, help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if args.self_test is not None:
+        return verify_packaged_app(args.self_test)
+
     root = tk.Tk()
     try:
-        DesktopApp(root)
+        DesktopApp(root, startup_variant())
     except (OSError, ValueError, tomlkit.exceptions.ParseError) as error:
         messagebox.showerror("Не удалось открыть исходный вариант", str(error), parent=root)
         root.destroy()
-        return
+        return 1
     root.mainloop()
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

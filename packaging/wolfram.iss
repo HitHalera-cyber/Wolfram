@@ -1,0 +1,38 @@
+#define AppName "Wolfram"
+#define AppVersion "0.1.0"
+#ifndef AppFiles
+  #define AppFiles "..\dist\Wolfram"
+#endif
+#ifndef SetupOutput
+  #define SetupOutput "..\dist\installer"
+#endif
+
+[Setup]
+AppId={{AA6976B1-34FB-45CF-BCFB-BAC6593184DB}
+AppName={#AppName}
+AppVersion={#AppVersion}
+DefaultDirName={localappdata}\Programs\Wolfram
+DefaultGroupName=Wolfram
+DisableProgramGroupPage=yes
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+OutputDir={#SetupOutput}
+OutputBaseFilename=Wolfram-Setup-{#AppVersion}-x64
+UninstallDisplayIcon={app}\Wolfram.exe
+Compression=lzma2
+SolidCompression=yes
+WizardStyle=modern
+
+[Languages]
+Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Files]
+Source: "{#AppFiles}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Icons]
+Name: "{autoprograms}\Wolfram"; Filename: "{app}\Wolfram.exe"
+
+[Run]
+Filename: "{app}\Wolfram.exe"; Description: "{cm:LaunchProgram,Wolfram}"; Flags: nowait postinstall skipifsilent

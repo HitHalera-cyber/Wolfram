@@ -1,0 +1,70 @@
+name: Windows installer
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/windows-installer.yml"
+      - "packaging/**"
+      - "desktop.py"
+      - "calculation.py"
+      - "chamber.py"
+      - "Soplo_Table.*"
+      - "variant.toml"
+      - "requirements-desktop.txt"
+      - "sections/**"
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - name: Install build dependencies
+        run: |
+          python -m pip install --only-binary=:all: -r requirements-desktop.txt "pyinstaller>=6.16,<7"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Package Wolfram
+        run: python -m PyInstaller --noconfirm --clean packaging/wolfram.spec
+      - name: Build installer
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          & $iscc packaging/wolfram.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Install and test the packaged app
+        run: |
+          $installDir = Join-Path $env:RUNNER_TEMP "Wolfram smoke install"
+          $reportDir = Join-Path $env:RUNNER_TEMP "Wolfram smoke reports"
+          $setup = (Get-ChildItem dist/installer/Wolfram-Setup-*-x64.exe | Select-Object -First 1).FullName
+          $installation = Start-Process $setup -Wait -PassThru -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$installDir`""
+          if ($installation.ExitCode -ne 0) { throw "Installer exit code: $($installation.ExitCode)" }
+          $originalPath = $env:PATH
+          try {
+            $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+            Remove-Item Env:PYTHONPATH, Env:PYTHONHOME -ErrorAction SilentlyContinue
+            $app = Start-Process (Join-Path $installDir "Wolfram.exe") -Wait -PassThru -ArgumentList "--self-test `"$reportDir`""
+            if (Test-Path "$reportDir/smoke-test.log") { Get-Content "$reportDir/smoke-test.log" }
+            if ($app.ExitCode -ne 0) { throw "Wolfram exit code: $($app.ExitCode)" }
+            foreach ($name in @("sections_variant.csv", "cooling_report.xlsx", "mesh_profile.png")) {
+              if (-not (Test-Path (Join-Path $reportDir $name))) { throw "Missing $name" }
+            }
+          } finally {
+            $env:PATH = $originalPath
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Wolfram-Windows-x64
+          path: dist/installer/Wolfram-Setup-*-x64.exe
+          if-no-files-found: error
