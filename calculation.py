@@ -169,6 +169,7 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
 
         coolant_loss, thermal_result = solve_coolant(
             rows, passage, coolant_properties, flow_settings, coolant_flow, coolant_name, inlet, solve_thermal,
+            temperature_limit_k=limits["coolant_max_k"] if limits is not None else None,
         )
         for row in rows:
             row["coolant_name"] = coolant_name

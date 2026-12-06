@@ -66,3 +66,8 @@ def appendix_properties(name, temperature_k, pressure_pa):
 def appendix_minimum_pressure(name):
     axes = _load_tables()[name].grid
     return float(axes[1][0]) if len(axes) == 2 else None
+
+
+def appendix_temperature_range(name):
+    temperatures = _load_tables()[name].grid[0]
+    return float(temperatures[0]), float(temperatures[-1])

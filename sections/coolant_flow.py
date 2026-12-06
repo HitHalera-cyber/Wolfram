@@ -3,7 +3,9 @@
 import math
 from bisect import bisect_right
 
-from .coolant_properties import PROPERTY_KEYS, appendix_minimum_pressure, appendix_properties
+from .coolant_properties import (
+    PROPERTY_KEYS, appendix_minimum_pressure, appendix_properties, appendix_temperature_range,
+)
 
 # GRD.pdf, Appendix A. Aliases refer to the same substance, not to different grades.
 APPENDIX_COOLANTS = {
@@ -90,7 +92,8 @@ def select_coolant(config, operating, total_flow, mixture_ratio):
     return name, component_flow * fraction, properties
 
 
-def solve_coolant(rows, passage, properties, settings, mass_flow, name, inlet, solve_thermal):
+def solve_coolant(rows, passage, properties, settings, mass_flow, name, inlet, solve_thermal,
+                  *, temperature_limit_k=None):
     if properties is not None:
         loss = add_coolant_flow(rows, passage, lambda _a, _b=None: properties, settings, mass_flow)
         return loss, solve_thermal(properties["specific_heat_j_kg_k"])
@@ -100,6 +103,8 @@ def solve_coolant(rows, passage, properties, settings, mass_flow, name, inlet, s
     states = [inlet_state] * len(rows)
     inlet_cp = appendix_properties(coolant, *inlet_state)["specific_heat_j_kg_k"]
     minimum_pressure = appendix_minimum_pressure(coolant)
+    temperature_range = appendix_temperature_range(coolant)
+    min_temperature, max_temperature = temperature_range
     outlet_index = len(rows) - 1 if rows[0]["coolant_flow_order"] == 1 else 0
     previous_cp = None
 
@@ -115,32 +120,61 @@ def solve_coolant(rows, passage, properties, settings, mass_flow, name, inlet, s
         new_states = [
             (row.get("coolant_T_K", inlet_state[0]), row["coolant_pressure_pa"]) for row in rows
         ]
+        # A provisional temperature profile can overshoot the table and
+        # recover on the next iteration. Bounded states are used only for lookups.
+        lookup_states = [
+            (max(min_temperature, min(max_temperature, temperature)), pressure)
+            for temperature, pressure in new_states
+        ]
+        outside_temperature = lookup_states != new_states
         cp = [row["coolant_segment_cp_j_kg_k"] for row in rows[:-1]]
         outlet_pressure = new_states[outlet_index][1]
         below_table = minimum_pressure is not None and outlet_pressure < minimum_pressure
         if below_table:
             old_pressure = states[outlet_index][1]
             margin = old_pressure - minimum_pressure
-            if margin <= 100 and all(abs(a[0] - b[0]) < 0.01 for a, b in zip(states, new_states)):
+            if margin <= 100 and all(abs(a[0] - b[0]) < 0.01 for a, b in zip(states, lookup_states)):
                 raise _coolant_pressure_error(name, rows, inlet_state[1], minimum_pressure)
             # Keep the next property lookup inside the pressure grid. Only
             # an unmodified pressure profile can satisfy the convergence test.
             weight = 0.5 * margin / (old_pressure - outlet_pressure)
             states = [(new_t, old_p + weight * (new_p - old_p))
-                      for (_, old_p), (new_t, new_p) in zip(states, new_states)]
+                      for (_, old_p), (new_t, new_p) in zip(states, lookup_states)]
             previous_cp = cp
             continue
         if previous_cp is not None and all(abs(old - new) <= 0.05 * new for old, new in zip(previous_cp, cp)):
             if all(abs(t - new_t) < 0.01 and abs(p - new_p) < 100
-                   for (t, p), (new_t, new_p) in zip(states, new_states)):
+                   for (t, p), (new_t, new_p) in zip(states, lookup_states)):
+                if outside_temperature:
+                    raise _coolant_temperature_error(name, rows, temperature_range, temperature_limit_k)
                 for row, old, new in zip(rows, previous_cp, cp):
                     row["coolant_segment_cp_change_percent"] = 100 * abs(old - new) / new
                 rows[-1]["coolant_segment_cp_change_percent"] = ""
                 return loss, thermal
-        states, previous_cp = new_states, cp
+        states, previous_cp = lookup_states, cp
     if below_table:
         raise _coolant_pressure_error(name, rows, inlet_state[1], minimum_pressure)
+    if outside_temperature:
+        raise _coolant_temperature_error(name, rows, temperature_range, temperature_limit_k)
     raise ValueError(f"{name}: уточнение свойств охладителя по тракту не сошлось.")
+
+
+def _coolant_temperature_error(name, rows, temperature_range, temperature_limit_k):
+    flow = rows if rows[0]["coolant_flow_order"] == 1 else rows[::-1]
+    low, high = temperature_range
+    first = next(row for row in flow if not low <= row["coolant_T_K"] <= high)
+    message = (
+        f"Расчётная температура {name} выходит за диапазон приложения А ({low:g}–{high:g} К). "
+        f"В сечении № {first['i']} (x={first['x_m']:.3f} м) расчёт дал "
+        f"{first['coolant_T_K']:.2f} К."
+    )
+    if temperature_limit_k is not None and low <= temperature_limit_k <= high:
+        exceeded = next((row for row in flow if row["coolant_T_K"] > temperature_limit_k), None)
+        if exceeded is not None:
+            message += (f" На этой итерации заданный предел {temperature_limit_k:g} К впервые превышен "
+                        f"в сечении № {exceeded['i']} (x={exceeded['x_m']:.3f} м), "
+                        f"где получено {exceeded['coolant_T_K']:.2f} К.")
+    return ValueError(message)
 
 
 def _coolant_pressure_error(name, rows, inlet_pressure, minimum_pressure):
