@@ -27,6 +27,9 @@ MUTED = "#50677b"
 ACCENT = "#176b98"
 FONT = "Segoe UI" if sys.platform == "win32" else "DejaVu Sans"
 
+NEAR_WALL_PATH = "cooling.near_wall_layer"
+NEAR_WALL_EXCESS = {"Горючее": "fuel", "Окислитель": "oxidizer"}
+
 PASSAGES = {
     "Прямоугольные рёбра": "rectangular",
     "Гофрированная проставка": "corrugated",
@@ -144,7 +147,7 @@ FORM = (
                   choices={"(4.4) · местная": "4.4", "(4.2) · интегральная": "4.2"}, default="(4.4) · местная"),
             Field("wall_conductivity_w_m_k", "Теплопроводность стенки λ_ст, Вт/(м·К)"),
         )),
-        ("Пристеночный слой", "cooling.near_wall_layer", (
+        ("Пристеночный слой", NEAR_WALL_PATH, (
             Field("temperature_k", "Температура торможения T_0г, К"),
             Field("mixture_ratio", "Массовое отношение K_m,ст"),
             Field("excess_oxidizer", "Коэффициент избытка α_ок,ст"),
@@ -257,7 +260,8 @@ class DesktopApp:
         self.preview_job = False
         self.propellants = self.load_propellants()
         self.core_values = {key: tk.StringVar(value="—") for key, _, _ in CORE_OUTPUTS}
-        self.preview_buttons = []
+        self.busy_buttons = []
+        self.near_wall_excess = tk.StringVar(value="Горючее")
         self.plot_canvas = None
         self.geometry_is_current = False
         self.title = tk.StringVar()
@@ -394,7 +398,7 @@ class DesktopApp:
     def populate(self):
         self.title.set(self.source_path.name)
         self.fields.clear()
-        self.preview_buttons.clear()
+        self.busy_buttons.clear()
         for value in self.core_values.values():
             value.set("—")
         self.reset_geometry_plot()
@@ -453,14 +457,81 @@ class DesktopApp:
                     buttons = ttk.Frame(group)
                     buttons.grid(row=len(fields), columnspan=2, sticky="w", pady=(8, 0))
                     for role, title in (("fuel", "Своё горючее…"), ("oxidizer", "Свой окислитель…")):
-                        ttk.Button(buttons, text=title, command=lambda role=role: self.edit_component(role)).pack(
-                            side="left", padx=(0, 6),
-                        )
+                        button = ttk.Button(buttons, text=title, command=lambda role=role: self.edit_component(role))
+                        button.pack(side="left", padx=(0, 6))
+                        self.busy_buttons.append(button)
+                if path == NEAR_WALL_PATH:
+                    self.build_near_wall_controls(group, len(fields))
             if one_column:
                 self.add_preview_button(columns[0], "Построить геометрию")
             elif groups[0][1] == "operating":
                 self.build_core_readout(columns[1])
         self.refresh_passage()
+
+    def build_near_wall_controls(self, group, row):
+        ttk.Label(group, text="Компонент в избытке", style="Form.TLabel").grid(
+            row=row, column=0, sticky="w", pady=4,
+        )
+        self.near_wall_choice = ttk.Combobox(
+            group, textvariable=self.near_wall_excess, values=list(NEAR_WALL_EXCESS),
+            state="readonly", width=16,
+        )
+        self.near_wall_choice.grid(row=row, column=1, sticky="ew", pady=4)
+        button = ttk.Button(group, text="Заполнить из RocketCEA", command=self.start_near_wall_calculation)
+        button.grid(row=row + 1, columnspan=2, sticky="w", pady=(8, 0))
+        self.busy_buttons.append(button)
+
+    def start_near_wall_calculation(self):
+        from sections.near_wall_cea import calculate_near_wall_properties
+
+        keys = (
+            "operating.fuel", "operating.oxidizer", "operating.chamber_pressure_pa",
+            f"{NEAR_WALL_PATH}.temperature_k",
+        )
+        try:
+            values = [self.fields[key][0].parse(self.fields[key][1].get()) for key in keys]
+        except ValueError as error:
+            self.show_error(error)
+            return
+        fuel, oxidizer, pressure, temperature = values
+        operating = {
+            "fuel": fuel, "oxidizer": oxidizer, "chamber_pressure_pa": pressure,
+            "custom_components": self.document["operating"].unwrap().get("custom_components"),
+        }
+        excess = NEAR_WALL_EXCESS[self.near_wall_excess.get()]
+        # Keep the inputs and destination fields stable until the results arrive.
+        inputs = [
+            item[3] for key, item in self.fields.items()
+            if key in keys or key.startswith(f"{NEAR_WALL_PATH}.")
+        ]
+        inputs.append(self.near_wall_choice)
+        states = [(widget, widget.cget("state")) for widget in inputs]
+        for widget, _ in states:
+            widget.configure(state="disabled")
+        self.set_running(True)
+        self.status.set("Расчёт свойств пристеночного газа…")
+        self.job = self.executor.submit(calculate_near_wall_properties, operating, temperature, excess)
+        self.root.after(70, self.poll_near_wall_calculation, states)
+
+    def poll_near_wall_calculation(self, states):
+        if not self.job.done():
+            self.root.after(70, self.poll_near_wall_calculation, states)
+            return
+        self.set_running(False)
+        for widget, state in states:
+            widget.configure(state=state)
+        try:
+            properties = self.job.result()
+        except ImportError as error:
+            self.show_error(f"Не загрузилась библиотека расчёта. {error}")
+            return
+        except Exception as error:
+            self.show_error(error)
+            return
+        for name, value in properties.items():
+            field, variable, *_ = self.fields[f"{NEAR_WALL_PATH}.{name}"]
+            variable.set(field.display(value))
+        self.status.set("Свойства пристеночного газа заполнены. Проверь теплоёмкость у стенки и ε_неиз.")
 
     def component_choices(self, field_key):
         custom = self.document["operating"].get("custom_components", {})
@@ -529,7 +600,7 @@ class DesktopApp:
     def add_preview_button(self, parent, label):
         button = ttk.Button(parent, text=label, command=self.start_geometry_preview)
         button.pack(anchor="w", pady=(8, 0))
-        self.preview_buttons.append(button)
+        self.busy_buttons.append(button)
 
     def build_core_readout(self, parent):
         frame = ttk.LabelFrame(parent, text="Параметры ядра · RocketCEA", style="Section.TLabelframe", padding=12)
@@ -749,7 +820,7 @@ class DesktopApp:
         self.root.after(70, self.poll_calculation)
 
     def set_running(self, running):
-        for button in (self.run_button, self.open_button, self.save_button, self.edit_button, *self.preview_buttons):
+        for button in (self.run_button, self.open_button, self.save_button, self.edit_button, *self.busy_buttons):
             button.configure(state="disabled" if running else "normal")
 
     def poll_calculation(self):
