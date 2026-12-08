@@ -135,5 +135,10 @@ def validate_config(config):
     limits = table("cooling.limits", cooling, required=False)
     if limits is not None:
         _fields(limits, "cooling.limits",
-                numbers="coolant_max_k wall_gas_max_k wall_coolant_max_k pressure_loss_max_percent")
+                numbers="wall_gas_max_k wall_coolant_max_k pressure_loss_max_percent",
+                optional_numbers="coolant_max_k", optional_booleans="use_coolant_limit")
+        if limits.get("use_coolant_limit"):
+            value = limits.get("coolant_max_k")
+            if value is None or value <= 0:
+                raise ValueError("В cooling.limits.coolant_max_k задай положительный предел охладителя.")
     return config

@@ -51,8 +51,12 @@ jobs:
           New-Item -ItemType Directory -Force $oldInternal | Out-Null
           Set-Content (Join-Path $oldInternal "old-runtime.txt") "Previous version"
           $setup = (Get-ChildItem dist/installer/Wolfram-Setup-*-x64.exe | Select-Object -First 1).FullName
-          $installation = Start-Process $setup -Wait -PassThru -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$installDir`""
+          $installation = Start-Process $setup -Wait -PassThru -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS=desktopicon /DIR=`"$installDir`""
           if ($installation.ExitCode -ne 0) { throw "Installer exit code: $($installation.ExitCode)" }
+          $shortcut = Join-Path ([Environment]::GetFolderPath("DesktopDirectory")) "Wolfram.lnk"
+          if (-not (Test-Path $shortcut)) { throw "Desktop shortcut was not created" }
+          $shortcutTarget = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath
+          if ($shortcutTarget -ne (Join-Path $installDir "Wolfram.exe")) { throw "Desktop shortcut target is incorrect" }
           if (Test-Path (Join-Path $oldInternal "old-runtime.txt")) { throw "Stale package files survived upgrade" }
           if (Get-ChildItem $oldInternal -File -Recurse | Where-Object { $_.Name -eq "ucrtbase.dll" -or $_.Name -like "api-ms-win-crt-*.dll" }) {
             throw "A copy of the build host UCRT was installed"

@@ -59,9 +59,9 @@ def calculate_near_wall_properties(operating, temperature, excess_component):
     if abs(residual(ratio)) >= 0.05:
         raise ValueError("RocketCEA не удалось подобрать состав с заданной температурой.")
 
-    cp, viscosity, _, prandtl = cea.get_Chamber_Transport(Pc=pressure, MR=ratio, frozen=0)
+    cp, viscosity, _, _ = cea.get_Chamber_Transport(Pc=pressure, MR=ratio, frozen=0)
     molar_mass, _ = cea.get_Chamber_MolWt_gamma(Pc=pressure, MR=ratio)
-    if not all(math.isfinite(value) and value > 0 for value in (cp, viscosity, prandtl, molar_mass)):
+    if not all(math.isfinite(value) and value > 0 for value in (cp, viscosity, molar_mass)):
         raise ValueError("RocketCEA вернула некорректные свойства пристеночного газа.")
 
     return {
@@ -70,5 +70,4 @@ def calculate_near_wall_properties(operating, temperature, excess_component):
         "cp_gas_j_kg_k": cp,
         "gas_constant_j_kg_k": 8314.46261815324 / molar_mass,
         "viscosity_pa_s": viscosity * 0.1,  # 1 poise = 0.1 Pa·s.
-        "prandtl": prandtl,
     }

@@ -1,5 +1,5 @@
 #define AppName "Wolfram"
-#define AppVersion "0.1.9"
+#define AppVersion "0.1.10"
 #ifndef AppFiles
   #define AppFiles "..\dist\Wolfram"
 #endif
@@ -36,8 +36,12 @@ Type: filesandordirs; Name: "{app}\_internal"
 [Files]
 Source: "{#AppFiles}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
+
 [Icons]
 Name: "{autoprograms}\Wolfram"; Filename: "{app}\Wolfram.exe"
+Name: "{autodesktop}\Wolfram"; Filename: "{app}\Wolfram.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\Wolfram.exe"; Description: "{cm:LaunchProgram,Wolfram}"; Flags: nowait postinstall skipifsilent

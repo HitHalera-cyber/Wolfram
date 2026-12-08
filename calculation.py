@@ -58,6 +58,7 @@ class CalculationResult(CalculationGeometry):
     csv_path: Path
     excel_path: Path | None
     mesh_plot_path: Path | None
+    coolant_temperature_limit_k: float | None = None
 
     @property
     def coolant_supply_insufficient(self):
@@ -140,6 +141,7 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
     thermal = cooling.get("thermal") if cooling is not None else None
     layer = cooling.get("near_wall_layer") if cooling is not None else None
     limits = cooling.get("limits") if cooling is not None else None
+    coolant_limit = limits["coolant_max_k"] if limits and limits.get("use_coolant_limit") else None
     if flow_settings is not None and inlet is None:
         raise ValueError("Для расчёта течения задай условия в cooling.inlet.")
     if excel is not None and flow_settings is None:
@@ -169,7 +171,7 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
 
         coolant_loss, thermal_result = solve_coolant(
             rows, passage, coolant_properties, flow_settings, coolant_flow, coolant_name, inlet, solve_thermal,
-            temperature_limit_k=limits["coolant_max_k"] if limits is not None else None,
+            temperature_limit_k=coolant_limit,
         )
         for row in rows:
             row["coolant_name"] = coolant_name
@@ -186,7 +188,7 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
         checks = check_cooling_limits(rows, limits, chamber.pressure_pa)
     custom_coolant = (coolant_result is not None
                       and coolant_result.name in config["operating"].get("custom_components", {}))
-    if thermal is not None and not custom_coolant:
+    if thermal is not None and coolant_limit is None and not custom_coolant:
         critical_check = check_outlet_critical_temperature(rows)
         checks.append(critical_check)
     method_notes = [
@@ -194,7 +196,7 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
     ]
     if chamber.nozzle_note:
         method_notes.append(("Профиль сопла", chamber.nozzle_note))
-    if custom_coolant and thermal is not None:
+    if custom_coolant and thermal is not None and coolant_limit is None:
         method_notes.append((
             "Критическая температура охладителя",
             "Критическая температура Tкр пользовательского вещества не задана.",
@@ -266,4 +268,5 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
         checks=checks, critical_check=critical_check, csv_path=output.resolve(),
         excel_path=excel.resolve() if excel is not None else None,
         mesh_plot_path=plot.resolve() if plot is not None else None,
+        coolant_temperature_limit_k=coolant_limit,
     )

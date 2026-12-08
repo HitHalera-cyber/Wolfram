@@ -33,6 +33,8 @@ def check_cooling_limits(rows, limits, chamber_pressure_pa):
     )
     checks = []
     for name, unit, key, values in metrics:
+        if key == "coolant_max_k" and not limits.get("use_coolant_limit"):
+            continue
         limit = limits[key]
         if not math.isfinite(limit) or limit <= 0:
             raise ValueError(f"В cooling.limits.{key} нужен положительный предел.")

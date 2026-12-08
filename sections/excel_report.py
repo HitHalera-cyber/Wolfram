@@ -207,7 +207,8 @@ def _variant_inputs(config, chamber, coolant_inlet):
             ("Координата конца перехода", "x", "м", radiation.get("head_transition_m")),
         )),
         ("Пределы", (
-            ("Температура охладителя", "T_охл.доп", "К", limits.get("coolant_max_k")),
+            ("Температура охладителя", "T_охл.доп", "К",
+             limits.get("coolant_max_k") if limits.get("use_coolant_limit") else None),
             ("Температура горячей стенки", "T_ст.г.доп", "К", limits.get("wall_gas_max_k")),
             ("Температура холодной стенки", "T_ст.охл.доп", "К", limits.get("wall_coolant_max_k")),
             ("Потери от давления в камере", "Δp_доп", "%", limits.get("pressure_loss_max_percent")),
