@@ -178,7 +178,8 @@ def _variant_inputs(config, chamber, coolant_inlet):
             ("Коэффициент избытка окислителя", "α_ок,ст", "", layer.get("excess_oxidizer")),
             ("Температура торможения", "T_0г", "К", layer.get("temperature_k")),
             ("Теплоёмкость газа", "c_p,г", "Дж/(кг·К)", layer.get("cp_gas_j_kg_k")),
-            ("Теплоёмкость у стенки", "c_p,г.ст", "Дж/(кг·К)", layer.get("cp_at_wall_j_kg_k")),
+            ("Теплоёмкость у стенки", "c_p,г.ст", "Дж/(кг·К)",
+             "Равновесие газовой фазы RocketCEA" if layer.get("equilibrium_wall_cp") else layer.get("cp_at_wall_j_kg_k")),
             ("Газовая постоянная", "R_г", "Дж/(кг·К)", layer.get("gas_constant_j_kg_k")),
             ("Динамическая вязкость", "μ_г", "Па·с", layer.get("viscosity_pa_s")),
             ("Число Прандтля", "Pr", "", layer.get("prandtl")),
@@ -316,14 +317,15 @@ def write_cooling_workbook(path, rows, chamber_pressure_pa, *, checks=(), bounda
             section_labels + ("S", "q конвекции, МВт/м²", "q излучения, МВт/м²",
                               "q суммарный, МВт/м²", "T охладителя, К",
                               "T стенки со стороны газа, К", "T стенки со стороны охладителя, К",
-                              "T средняя стенки, К"),
+                              "T средняя стенки, К", "c_p газа у стенки, Дж/(кг·К)"),
             (
                 (row["i"], row["x_m"], row["cooling_section"], row.get("convection_S"),
                  row["convective_heat_flux_W_m2"] / 1e6,
                  row["radiative_heat_flux_W_m2"] / 1e6 if "radiative_heat_flux_W_m2" in row else None,
                  row.get("total_heat_flux_W_m2", row["convective_heat_flux_W_m2"]) / 1e6, row["coolant_T_K"],
                  row["wall_gas_side_T_K"], row["wall_coolant_side_T_K"],
-                 (row["wall_gas_side_T_K"] + row["wall_coolant_side_T_K"]) / 2)
+                 (row["wall_gas_side_T_K"] + row["wall_coolant_side_T_K"]) / 2,
+                 row.get("near_wall_cp_at_wall_J_kg_K"))
                 for row in rows
             ),
         )

@@ -30,6 +30,8 @@ FONT = "Segoe UI" if sys.platform == "win32" else "DejaVu Sans"
 COOLANT_LIMIT_FLAG = "cooling.limits.use_coolant_limit"
 COOLANT_LIMIT_FIELD = "cooling.limits.coolant_max_k"
 NEAR_WALL_PATH = "cooling.near_wall_layer"
+WALL_CP_FLAG = f"{NEAR_WALL_PATH}.equilibrium_wall_cp"
+WALL_CP_FIELD = f"{NEAR_WALL_PATH}.cp_at_wall_j_kg_k"
 NEAR_WALL_OUTPUTS = {
     "mixture_ratio", "excess_oxidizer", "cp_gas_j_kg_k", "gas_constant_j_kg_k", "viscosity_pa_s",
 }
@@ -158,7 +160,8 @@ FORM = (
             Field("temperature_k", "Температура торможения T_0г, К"),
             Field("prandtl", "Число Прандтля Pr"),
             Field("nonisobaric_factor", "Коэффициент неизобаричности ε_неиз"),
-            Field("cp_at_wall_j_kg_k", "Теплоёмкость у стенки c_p,г.ст, Дж/(кг·К)"),
+            Field("equilibrium_wall_cp", "Равновесная теплоёмкость у стенки · RocketCEA", bool, default=False),
+            Field("cp_at_wall_j_kg_k", "Теплоёмкость у стенки c_p,г.ст, Дж/(кг·К)", required=False),
             Field("mixture_ratio", "Массовое отношение K_m,ст"),
             Field("excess_oxidizer", "Коэффициент избытка α_ок,ст"),
             Field("cp_gas_j_kg_k", "Теплоёмкость газа c_p,г, Дж/(кг·К)"),
@@ -478,6 +481,8 @@ class DesktopApp:
                         self.busy_buttons.append(button)
                 if path == NEAR_WALL_PATH:
                     self.build_near_wall_controls(group, len(fields))
+                    self.fields[WALL_CP_FLAG][1].trace_add("write", self.refresh_wall_cp)
+                    self.refresh_wall_cp()
                 if path == "cooling.limits":
                     self.fields[COOLANT_LIMIT_FLAG][1].trace_add("write", self.refresh_coolant_limit)
                     self.refresh_coolant_limit()
@@ -690,11 +695,17 @@ class DesktopApp:
         enabled = self.fields[COOLANT_LIMIT_FLAG][1].get()
         self.fields[COOLANT_LIMIT_FIELD][3].configure(state="normal" if enabled else "disabled")
 
+    def refresh_wall_cp(self, *_):
+        equilibrium = self.fields[WALL_CP_FLAG][1].get()
+        self.fields[WALL_CP_FIELD][3].configure(state="disabled" if equilibrium else "normal")
+
     def draft(self, *, validate=True):
         document = copy.deepcopy(self.document)
         for key, (field, variable, initial, widget, _, _) in self.fields.items():
             text = variable.get()
             if key == COOLANT_LIMIT_FIELD and not self.fields[COOLANT_LIMIT_FLAG][1].get():
+                continue
+            if key == WALL_CP_FIELD and self.fields[WALL_CP_FLAG][1].get():
                 continue
             if text == initial or not widget.winfo_manager():
                 continue
@@ -953,7 +964,11 @@ def verify_packaged_app(directory):
         source = directory / "variant.toml"
         save_variant(load_variant(DEFAULT_CONFIG), source)
         app = DesktopApp(root, source)
+        app.fields[WALL_CP_FLAG][1].set(True)
         result = run_desktop_calculation(app.draft().unwrap(), output_dir=directory, config_path=source)
+        wall_cp = {row["near_wall_cp_at_wall_J_kg_K"] for row in result.rows}
+        if len(wall_cp) < 2 or not all(math.isfinite(cp) and cp > 0 for cp in wall_cp):
+            raise RuntimeError("The equilibrium wall heat capacity did not vary across the sections.")
         app.show_geometry(result)
         app.show_results(result)
         from numpy import __version__ as numpy_version

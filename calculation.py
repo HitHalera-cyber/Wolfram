@@ -160,13 +160,20 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
             flow_settings, config["operating"], chamber.mass_flow_kg_s, chamber.mixture_ratio,
         )
 
+        wall_cp = None
+        if thermal is not None and layer is not None and layer.get("equilibrium_wall_cp"):
+            from sections.cea_support import equilibrium_heat_capacity
+
+            wall_cp = equilibrium_heat_capacity(config["operating"], layer["mixture_ratio"])
+
         def solve_thermal(heat_capacity):
             if thermal is None:
                 return None
             if layer is not None:
                 from sections.near_wall import add_layer_balance
 
-                return add_layer_balance(rows, thermal, layer, chamber, coolant_flow, heat_capacity)
+                return add_layer_balance(rows, thermal, layer, chamber, coolant_flow, heat_capacity,
+                                         wall_cp=wall_cp)
             return add_thermal_balance(rows, thermal, coolant_flow, heat_capacity, chamber.temperature_k)
 
         coolant_loss, thermal_result = solve_coolant(

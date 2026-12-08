@@ -3,8 +3,12 @@
 import os
 import sys
 import tempfile
+from functools import lru_cache
+from math import isclose, isfinite
 from pathlib import Path
+from textwrap import wrap
 from threading import Lock
+from types import SimpleNamespace
 
 from .custom_components import component_card
 
@@ -79,3 +83,63 @@ def create_cea(*, fuelName, oxName, custom_components=None, **options):
             # CEA_Obj copies the card references into its own input deck.
             for catalog, name in added:
                 del catalog[name]
+
+
+def equilibrium_heat_capacity(operating, mixture_ratio):
+    """Return a calculator of equilibrium Cp at chamber pressure and specified temperature."""
+    import rocketcea.cea_obj as raw_cea
+
+    cea = create_cea(
+        fuelName=operating["fuel"],
+        oxName=operating["oxidizer"],
+        custom_components=operating.get("custom_components"),
+    ).cea_obj
+    pressure_bar = operating["chamber_pressure_pa"] / 100_000
+    if not all(isfinite(value) and value > 0 for value in (pressure_bar, mixture_ratio)):
+        raise ValueError("Для равновесной теплоёмкости нужны положительные давление и O/F пристенка.")
+    reactants = tuple(
+        line for card in cea.cea_deck for line in ((card,) if isinstance(card, str) else card)
+    )
+    engine = raw_cea.py_cea
+    wall_case = SimpleNamespace(desc=None)
+
+    def solve(temperature, exclusions=()):
+        # RocketCEA 1.2.3 exposes TP through its Fortran input deck, without a Python wrapper.
+        cards = (*reactants, f"prob tp p,bar={pressure_bar:.12g} t,k={temperature:.12g}",
+                 f"o/f={mixture_ratio:.12g}", *exclusions, "output siunits short", "end")
+        line_count = max(len(cards), raw_cea._NLines_Max_ever)
+        if line_count > len(engine.cet_inp.inplines):
+            raise ValueError("Список фаз для расчёта теплоёмкости превышает размер входных данных RocketCEA.")
+        raw_cea._NLines_Max_ever = line_count
+        for index in range(line_count):
+            raw_cea.set_py_cea_line(index + 1, cards[index] if index < len(cards) else "")
+        engine.prtout.ttt[0] = engine.prtout.cpr[0] = 0.0
+        # Reuse the species library only within this wall case. The separate
+        # marker makes ordinary RocketCEA runs reload their full species list.
+        read_data = int(not exclusions or raw_cea._last_called is not wall_case)
+        raw_cea._last_called = wall_case if exclusions else None
+        engine.py_cea(cea.pathPrefix, "f.inp ", 0, read_data)
+        solved_temperature = float(engine.prtout.ttt[0])
+        cp = float(engine.prtout.cpr[0]) * 8314.51  # CEA stores Cp divided by its universal gas constant.
+        if not (isclose(solved_temperature, temperature, rel_tol=1e-8) and isfinite(cp) and cp > 0):
+            raise ValueError(f"RocketCEA не получила равновесную теплоёмкость при {temperature:.2f} К.")
+        return cp
+
+    # Wall Cp is a property of the gas. Get the condensed species for these
+    # reactants from CEA's product table and exclude them from TP wall runs.
+    with _creation_lock:
+        solve(2000.0)
+        condensed = tuple(dict.fromkeys(
+            name.decode("ascii").strip()
+            for name in engine.cdata.prod[int(engine.indx.ng) + 1:int(engine.indx.ngc) + 1]
+            if name.strip()
+        ))
+    exclusions = wrap("omit " + " ".join(condensed), width=100, subsequent_indent=" ",
+                      break_long_words=False, break_on_hyphens=False) if condensed else ()
+
+    @lru_cache(maxsize=4096)
+    def heat_capacity(temperature):
+        with _creation_lock:
+            return solve(temperature, exclusions)
+
+    return heat_capacity
