@@ -9,7 +9,6 @@ import sys
 import tempfile
 import tkinter as tk
 import traceback
-from collections.abc import MutableMapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -230,9 +229,6 @@ def write_calculation_error():
 
 def parse_desktop_variant(text):
     document = tomlkit.parse(text)
-    operating = document.get("operating")
-    if isinstance(operating, MutableMapping):
-        operating.pop("core", None)
     validate_config(document.unwrap())
     return document
 
@@ -623,7 +619,9 @@ class DesktopApp:
         self.busy_buttons.append(button)
 
     def build_core_readout(self, parent):
-        frame = ttk.LabelFrame(parent, text="Параметры ядра · RocketCEA", style="Section.TLabelframe", padding=12)
+        title = ("Параметры ядра · из варианта" if "core" in self.document["operating"]
+                 else "Параметры ядра · RocketCEA")
+        frame = ttk.LabelFrame(parent, text=title, style="Section.TLabelframe", padding=12)
         frame.pack(fill="x")
         frame.columnconfigure(1, weight=1)
         for row, (key, label, _) in enumerate(CORE_OUTPUTS):
@@ -979,8 +977,14 @@ def verify_packaged_app(directory):
         for report in (result.csv_path, result.excel_path, result.mesh_plot_path):
             if report is None or not report.is_file() or report.stat().st_size == 0:
                 raise RuntimeError(f"Missing report: {report}")
-        if len(result.rows) != 261 or result.thermal is None or len(result.checks) != 4:
+        if result.thermal is None or len(result.checks) != 4:
             raise RuntimeError("The bundled sample did not return the expected sections and checks.")
+        exit_pressure = app.document["operating"]["exit_pressure_pa"]
+        if not math.isclose(result.rows[-1]["p_Pa"], exit_pressure, rel_tol=1e-10):
+            raise RuntimeError("The calculated nozzle exit pressure differs from the variant.")
+        if not all(math.isclose(row["rho_kg_m3"] * row["u_m_s"] * row["F_m2"],
+                                result.chamber.mass_flow_kg_s, rel_tol=1e-10) for row in result.rows):
+            raise RuntimeError("The gas mass flow is inconsistent across the nozzle sections.")
         log.write_text(
             f"PASS: {len(result.rows)} sections, CSV, XLSX and PNG generated.\n"
             f"NumPy {numpy_version}, CPU baseline: {', '.join(__cpu_baseline__)}\n",

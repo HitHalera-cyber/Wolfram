@@ -199,6 +199,8 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
         critical_check = check_outlet_critical_temperature(rows)
         checks.append(critical_check)
     method_notes = [
+        ("Газовый тракт", "Сечения и давление рассчитаны по изоэнтропической модели с постоянным k. "
+         "Для автоматического ядра расход по тяге определяется через удельный импульс RocketCEA."),
         ("Гидравлика", "§5.2 учитывает трение. Предел табл. 5.1 относится к давлению в камере."),
     ]
     if chamber.nozzle_note:

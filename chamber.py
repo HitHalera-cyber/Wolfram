@@ -9,6 +9,7 @@ from scipy.optimize import minimize_scalar
 
 from Soplo_Table import DATA_DIR, TABLE_FILENAME, find_nozzle_params, load_nozzle_tables
 from sections.cea_support import create_cea
+from sections.sections import area_ratio
 
 
 @dataclass(frozen=True)
@@ -144,11 +145,11 @@ def calculate_chamber(operating, geometry, *, include_radiation=False):
             "python -m pip install -r sections/requirements.txt."
         ) from error
 
-    def expansion_ratio(ratio):
+    def cea_expansion_ratio(ratio):
         return cea.get_eps_at_PcOvPe(Pc=pressure, MR=ratio, PcOvPe=pressure / exit_pressure)
 
     def negative_impulse(ratio):
-        return -cea.get_Isp(Pc=pressure, MR=ratio, eps=expansion_ratio(ratio))
+        return -cea.get_Isp(Pc=pressure, MR=ratio, eps=cea_expansion_ratio(ratio))
 
     core = operating.get("core")
     if core is None:
@@ -171,16 +172,16 @@ def calculate_chamber(operating, geometry, *, include_radiation=False):
             raise ValueError("Проверь положительные исходные данные ядра и k > 1.")
         if not math.isclose(ratio / stoichiometric, excess, rel_tol=0.01):
             raise ValueError("В operating.core должно выполняться α = Km / Km_стех.")
-    eps = expansion_ratio(ratio)
-    velocity, cstar, temperature, molar_mass, gamma = cea.get_IvacCstrTc_ChmMwGam(
-        Pc=pressure, MR=ratio, eps=eps
+    cea_eps = cea_expansion_ratio(ratio)
+    velocity, _, temperature, molar_mass, gamma = cea.get_IvacCstrTc_ChmMwGam(
+        Pc=pressure, MR=ratio, eps=cea_eps,
     )
-    if not (eps > 1 and gamma > 1 and all(
-        math.isfinite(value) and value > 0 for value in (velocity, cstar, temperature, molar_mass)
+    if not (cea_eps > 1 and gamma > 1 and all(
+        math.isfinite(value) and value > 0 for value in (velocity, temperature, molar_mass, gamma)
     )):
         raise ValueError("RocketCEA вернул некорректные термодинамические параметры.")
     if core is None:
-        equivalence_ratio = cea.get_eqratio(Pc=pressure, MR=ratio, eps=eps)[1]
+        equivalence_ratio = cea.get_eqratio(Pc=pressure, MR=ratio, eps=cea_eps)[1]
         if not math.isfinite(equivalence_ratio) or equivalence_ratio <= 0:
             raise ValueError("RocketCEA вернул некорректный коэффициент состава смеси.")
         excess = 1 / equivalence_ratio
@@ -188,29 +189,37 @@ def calculate_chamber(operating, geometry, *, include_radiation=False):
         mass_flow = thrust / velocity
     else:
         temperature, gamma, mass_flow = given_temperature, given_gamma, given_flow
-    throat_radius = math.sqrt(mass_flow * cstar / (pressure * math.pi))
-    diameter_ratio = math.sqrt(eps)
-    _, exit_gamma = cea.get_exit_MolWt_gamma(Pc=pressure, MR=ratio, eps=eps)
+    # Match the area and sonic mass flux to the isentropic section model.
+    gas_constant = 8314.46261815324 / molar_mass
+    exit_mach_squared = 2 * math.expm1((gamma - 1) / gamma * math.log(pressure / exit_pressure)) / (gamma - 1)
+    if exit_mach_squared <= 1:
+        raise ValueError("Для сверхзвукового среза заданное давление должно быть ниже критического.")
+    diameter_ratio = math.sqrt(area_ratio(math.sqrt(exit_mach_squared), gamma))
+    throat_temperature = temperature * 2 / (gamma + 1)
+    throat_pressure = pressure * (throat_temperature / temperature)**(gamma / (gamma - 1))
+    throat_density = throat_pressure / (gas_constant * throat_temperature)
+    throat_velocity = math.sqrt(gamma * gas_constant * throat_temperature)
+    throat_radius = math.sqrt(mass_flow / (math.pi * throat_density * throat_velocity))
     beta_a_deg = geometry["exit_angle_deg"]
     beta_m, relative_exit_length = find_nozzle_params(
-        exit_gamma, diameter_ratio, 2 * beta_a_deg, extrapolate_k=True,
+        gamma, diameter_ratio, 2 * beta_a_deg, extrapolate_k=True,
     )
     tabulated_gamma = load_nozzle_tables(DATA_DIR / TABLE_FILENAME)
     nozzle_note = None
-    if exit_gamma < min(tabulated_gamma) or exit_gamma > max(tabulated_gamma):
-        nozzle_note = f"Геометрия сопла: линейная экстраполяция таблицы при k на срезе = {exit_gamma:.4f}."
+    if gamma < min(tabulated_gamma) or gamma > max(tabulated_gamma):
+        nozzle_note = f"Геометрия сопла: линейная экстраполяция таблицы при k = {gamma:.4f}."
     contour = build_contour(
         throat_radius, throat_radius * diameter_ratio, relative_exit_length * throat_radius,
         beta_m, math.radians(beta_a_deg), geometry,
     )
     fractions = {}
     if include_radiation:
-        _, fractions = cea.get_SpeciesMoleFractions(Pc=pressure, MR=ratio, eps=eps)
+        _, fractions = cea.get_SpeciesMoleFractions(Pc=pressure, MR=ratio, eps=cea_eps)
         # CEA prefixes reference species such as CO2 with an asterisk.
         fractions = {name.lstrip("*"): values for name, values in fractions.items()}
     return ChamberResult(
         ratio, stoichiometric, excess, velocity, mass_flow, temperature, pressure, gamma,
-        8314.46261815324 / molar_mass, contour,
+        gas_constant, contour,
         float(fractions.get("H2O", (0.0, 0.0))[1]),
         float(fractions.get("CO2", (0.0, 0.0))[1]),
         nozzle_note,
