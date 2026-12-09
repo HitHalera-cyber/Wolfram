@@ -2,6 +2,8 @@
 
 from bisect import bisect_left, bisect_right
 
+from .cooling import coolant_paths
+
 
 def build_mesh_figure(contour, rows, *, boundaries=(), inlet=None, detailed=True):
     from matplotlib.figure import Figure
@@ -46,7 +48,14 @@ def build_mesh_figure(contour, rows, *, boundaries=(), inlet=None, detailed=True
     overview.annotate(f"{rows[critical]['i']}. Критическое сечение",
                       (locations[critical], -heights[critical]), xytext=(5, -17),
                       textcoords="offset points", fontsize=8, va="top")
-    if inlet is not None:
+    if inlet is not None and inlet.get("dual_feed"):
+        for path, vertical in zip(coolant_paths(rows), (0.18 * extent, -0.18 * extent)):
+            start, end = (1000 * row["x_m"] for row in (path[0], path[-1]))
+            overview.annotate("", (end, vertical), (start, vertical),
+                              arrowprops={"arrowstyle": "->", "color": "tab:green", "linewidth": 1.1})
+            overview.annotate(path[0]["coolant_circuit"], (start, vertical), xytext=(3, 5),
+                              textcoords="offset points", color="darkgreen", fontsize=8)
+    elif inlet is not None:
         source, destination = (-1, 0) if inlet["at"] == "срез" else (0, -1)
         for index, label in ((source, "Вход охладителя"), (destination, "Выход охладителя")):
             overview.annotate(label, (locations[index], 0), xytext=(8 if index == 0 else -8, 8),

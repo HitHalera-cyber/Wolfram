@@ -110,7 +110,15 @@ def validate_config(config):
 
     inlet = table("cooling.inlet", cooling, required=False)
     if inlet is not None:
-        _fields(inlet, "cooling.inlet", strings="at", numbers="temperature_k pressure_pa")
+        _fields(inlet, "cooling.inlet", strings="at", numbers="temperature_k pressure_pa",
+                optional_booleans="dual_feed",
+                optional_numbers="chamber_flow_share second_temperature_k second_pressure_pa")
+        if inlet.get("dual_feed"):
+            if not 0 < inlet.get("chamber_flow_share", 0.3) < 1:
+                raise ValueError("В cooling.inlet.chamber_flow_share укажи долю расхода в камеру от 0 до 1.")
+            for key in ("second_temperature_k", "second_pressure_pa"):
+                if key in inlet and inlet[key] <= 0:
+                    raise ValueError(f"В cooling.inlet.{key} нужно положительное значение.")
     flow = table("cooling.flow", cooling, required=False)
     if flow is not None:
         _fields(flow, "cooling.flow", numbers="roughness_mm",
@@ -124,6 +132,9 @@ def validate_config(config):
     if thermal is not None:
         _fields(thermal, "cooling.thermal", numbers="wall_conductivity_w_m_k", optional_strings="convection_model",
                 optional_numbers="convection_inlet_integral")
+        if inlet and inlet.get("dual_feed") and layer is not None and thermal.get("convection_model") == "4.2":
+            raise ValueError("Для двойной подачи выбери формулу конвекции (4.4). "
+                             "Интегральная формула (4.2) требует общего профиля стенки для обоих контуров.")
         if layer is None:
             _fields(thermal, "cooling.thermal", numbers="gas_convection_w_m2_k gas_recovery_factor")
         else:

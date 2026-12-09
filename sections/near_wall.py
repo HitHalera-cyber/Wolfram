@@ -56,7 +56,7 @@ def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity, *, w
         raise ValueError("b_coefficient должен быть положительным.")
     b_curve = load_b_curve(chamber.gamma) if constant_b is None else None
 
-    diameter_throat = min(row["D_m"] for row in rows)
+    diameter_throat = 2 * min(radius for _, radius, _ in chamber.contour)
     s_factor = 2.065 * viscosity**0.15 / (gas_constant * temperature)**0.425
     q_factor = (nonisobaric * chamber.pressure_pa)**0.85 / (diameter_throat**0.15 * prandtl**0.58)
 

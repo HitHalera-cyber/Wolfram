@@ -108,10 +108,12 @@ def solve_coolant(rows, passage, properties, settings, mass_flow, name, inlet, s
     outlet_index = len(rows) - 1 if rows[0]["coolant_flow_order"] == 1 else 0
     previous_cp = None
 
+    first_section = rows[0]["i"]
+
     def sample(a, b=None):
-        state = states[a["i"] - 1]
+        state = states[a["i"] - first_section]
         if b is not None:
-            state = tuple((x + y) / 2 for x, y in zip(state, states[b["i"] - 1]))
+            state = tuple((x + y) / 2 for x, y in zip(state, states[b["i"] - first_section]))
         return appendix_properties(coolant, *state)
 
     for _ in range(60):

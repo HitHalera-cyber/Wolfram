@@ -26,6 +26,8 @@ MUTED = "#50677b"
 ACCENT = "#176b98"
 FONT = "Segoe UI" if sys.platform == "win32" else "DejaVu Sans"
 
+DUAL_FEED_FLAG = "cooling.inlet.dual_feed"
+SECOND_FEED_FIELDS = ("chamber_flow_share", "second_temperature_k", "second_pressure_pa")
 COOLANT_LIMIT_FLAG = "cooling.limits.use_coolant_limit"
 COOLANT_LIMIT_FIELD = "cooling.limits.coolant_max_k"
 NEAR_WALL_PATH = "cooling.near_wall_layer"
@@ -136,9 +138,13 @@ FORM = (
             Field("corrugation_angle_deg", "Поперечный угол гофра γ_гоф, °"),
         )),
         ("Подача охладителя", "cooling.inlet", (
-            Field("at", "Место подачи", choices={"Срез · противоток": "срез", "Головка · прямоток": "головка"}),
+            Field("dual_feed", "Двойная подача · головка и начало сужения", bool, default=False),
+            Field("at", "Место одиночной подачи", choices={"Срез · противоток": "срез", "Головка · прямоток": "головка"}),
             Field("temperature_k", "Температура подачи T_охл,вх, К"),
             Field("pressure_pa", "Давление подачи p_охл,вх, МПа", scale=1e6),
+            Field("chamber_flow_share", "Доля расхода в камеру", default="0.3"),
+            Field("second_temperature_k", "Температура второй подачи, К", required=False),
+            Field("second_pressure_pa", "Давление второй подачи, МПа", scale=1e6, required=False),
         )),
         ("Охладитель", "cooling.flow", (
             Field("component", "Компонент", choices={"Горючее": "fuel", "Окислитель": "oxidizer"}, default="Горючее"),
@@ -389,6 +395,7 @@ class DesktopApp:
             self.result_cards[key] = value
             tk.Label(card, textvariable=value, font=(FONT, 17, "bold"), bg="white", fg=INK).pack(anchor="w")
 
+        self.circuit_lines = ttk.Label(self.results, justify="left")
         columns = ("name", "value", "limit", "section", "status")
         self.checks = ttk.Treeview(self.results, columns=columns, show="headings", height=7)
         for column, title, width in zip(columns, (
@@ -482,6 +489,9 @@ class DesktopApp:
                     self.build_near_wall_controls(group, len(fields))
                     self.fields[WALL_CP_FLAG][1].trace_add("write", self.refresh_wall_cp)
                     self.refresh_wall_cp()
+                if path == "cooling.inlet":
+                    self.fields[DUAL_FEED_FLAG][1].trace_add("write", self.refresh_dual_feed)
+                    self.refresh_dual_feed()
                 if path == "cooling.limits":
                     self.fields[COOLANT_LIMIT_FLAG][1].trace_add("write", self.refresh_coolant_limit)
                     self.refresh_coolant_limit()
@@ -701,6 +711,17 @@ class DesktopApp:
                     else:
                         element.grid_remove()
 
+    def refresh_dual_feed(self, *_):
+        enabled = self.fields[DUAL_FEED_FLAG][1].get()
+        for name in SECOND_FEED_FIELDS:
+            _, _, _, widget, _, label = self.fields[f"cooling.inlet.{name}"]
+            for element in (widget, label):
+                if enabled:
+                    element.grid()
+                else:
+                    element.grid_remove()
+        self.fields["cooling.inlet.at"][3].configure(state="disabled" if enabled else "readonly")
+
     def refresh_coolant_limit(self, *_):
         enabled = self.fields[COOLANT_LIMIT_FLAG][1].get()
         self.fields[COOLANT_LIMIT_FIELD][3].configure(state="normal" if enabled else "disabled")
@@ -894,6 +915,7 @@ class DesktopApp:
     def clear_results(self):
         self.result = None
         self.outlet_caption.configure(text="Охладитель на выходе")
+        self.circuit_lines.pack_forget()
         self.checks.delete(*self.checks.get_children())
         for value in self.result_cards.values():
             value.set("—")
@@ -910,9 +932,20 @@ class DesktopApp:
             self.outlet_caption.configure(text="Предел охладителя")
             self.result_cards["outlet"].set(f"{coolant_limit:g} К")
         else:
-            self.outlet_caption.configure(text="Охладитель на выходе")
+            caption = "Макс. температура на выходе" if result.cooling_circuits else "Охладитель на выходе"
+            self.outlet_caption.configure(text=caption)
             self.result_cards["outlet"].set(f"{result.thermal.outlet_temperature_k:.1f} К" if result.thermal else "—")
         self.result_cards["loss"].set(f"{result.coolant.friction_loss_pa / 1e6:.2f} МПа" if result.coolant else "—")
+        if result.cooling_circuits:
+            summaries = []
+            for circuit in result.cooling_circuits:
+                temperature = f" · выход {circuit.thermal.outlet_temperature_k:.1f} К" if circuit.thermal else ""
+                summaries.append(f"{circuit.name} · {circuit.mass_flow_kg_s:.2f} кг/с{temperature}"
+                                 f" · Δp {circuit.friction_loss_pa / 1e6:.3f} МПа")
+            self.circuit_lines.configure(text="\n".join(summaries))
+            self.circuit_lines.pack(anchor="w", pady=(0, 9), before=self.checks)
+        else:
+            self.circuit_lines.pack_forget()
         self.checks.delete(*self.checks.get_children())
         for check in result.checks:
             warning = check.first_exceeded is not None
@@ -1001,8 +1034,23 @@ def verify_packaged_app(directory):
         if not all(math.isclose(row["rho_kg_m3"] * row["u_m_s"] * row["F_m2"],
                                 result.chamber.mass_flow_kg_s, rel_tol=1e-4) for row in result.rows):
             raise RuntimeError("The gas mass flow is inconsistent across the nozzle sections.")
+        app.fields[DUAL_FEED_FLAG][3].invoke()
+        app.fields[WALL_CP_FLAG][1].set(False)
+        app.fields["cooling.inlet.second_temperature_k"][1].set("290")
+        split_output = directory / "dual-feed"
+        split_output.mkdir(exist_ok=True)
+        split_result = run_desktop_calculation(app.draft().unwrap(), output_dir=split_output, config_path=source)
+        if len(split_result.cooling_circuits) != 2 or len(split_result.rows) != len(result.rows) + 1:
+            raise RuntimeError("The dual-feed variant did not create two circuits with a shared boundary.")
+        first, second = split_result.cooling_circuits
+        if not (math.isclose(first.mass_flow_kg_s + second.mass_flow_kg_s,
+                             split_result.coolant.mass_flow_kg_s, rel_tol=1e-12)
+                and second.thermal.inlet_temperature_k == 290):
+            raise RuntimeError("The dual-feed variant did not preserve the feed conditions.")
+        app.show_results(split_result)
         log.write_text(
             f"PASS: {len(result.rows)} sections, CSV, XLSX and PNG generated.\n"
+            f"PASS: dual feed with {len(split_result.cooling_circuits)} independent circuits.\n"
             f"NumPy {numpy_version}, CPU baseline: {', '.join(__cpu_baseline__)}\n",
             encoding="utf-8",
         )

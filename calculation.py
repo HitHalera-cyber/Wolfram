@@ -9,7 +9,7 @@ from sections.config import validate_config
 from sections.coolant_flow import select_coolant, solve_coolant
 from sections.cooling import (
     AnnularPassage, CorrugatedInsert, RectangularRibs,
-    add_coolant_inlet, add_cooling_geometry, section_boundaries,
+    add_coolant_inlet, add_cooling_geometry, add_split_coolant_inlets, coolant_paths, section_boundaries,
 )
 from sections.mesh_plot import save_mesh_plot
 from sections.limits import LimitCheck, check_cooling_limits, check_outlet_critical_temperature
@@ -38,6 +38,19 @@ class ThermalResult:
 
 
 @dataclass(frozen=True)
+class CoolingCircuitResult:
+    name: str
+    mass_flow_kg_s: float
+    inlet_pressure_pa: float
+    friction_loss_pa: float
+    thermal: ThermalResult | None
+
+    @property
+    def outlet_pressure_pa(self):
+        return self.inlet_pressure_pa - self.friction_loss_pa
+
+
+@dataclass(frozen=True)
 class CalculationGeometry:
     chamber: "ChamberResult"
     contour: list[tuple[float, float, str]]
@@ -59,9 +72,12 @@ class CalculationResult(CalculationGeometry):
     excel_path: Path | None
     mesh_plot_path: Path | None
     coolant_temperature_limit_k: float | None = None
+    cooling_circuits: tuple[CoolingCircuitResult, ...] = ()
 
     @property
     def coolant_supply_insufficient(self):
+        if self.cooling_circuits:
+            return any(circuit.outlet_pressure_pa <= 0 for circuit in self.cooling_circuits)
         return (self.coolant is not None
                 and self.coolant.friction_loss_pa >= self.inlet["pressure_pa"])
 
@@ -97,7 +113,11 @@ def _calculate_geometry(config, *, include_radiation=False):
     if cooling is not None:
         add_cooling_geometry(rows, passage, boundaries)
     if inlet is not None:
-        add_coolant_inlet(rows, inlet)
+        if inlet.get("dual_feed"):
+            split_x = next(x for x, _, label in chamber.contour if label == "начало сужения")
+            add_split_coolant_inlets(rows, inlet, split_x)
+        else:
+            add_coolant_inlet(rows, inlet)
     return CalculationGeometry(chamber, contour, rows, boundaries, passage_type, inlet), passage
 
 
@@ -134,6 +154,7 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
     radiation = config.get("radiation")
     coolant_result = None
     thermal_summary = None
+    circuits = ()
     chamber_radiative_flux = None
     cooling = config.get("cooling")
     inlet = cooling.get("inlet") if cooling is not None else None
@@ -166,27 +187,57 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
 
             wall_cp = equilibrium_heat_capacity(config["operating"], layer["mixture_ratio"])
 
-        def solve_thermal(heat_capacity):
-            if thermal is None:
-                return None
-            if layer is not None:
-                from sections.near_wall import add_layer_balance
+        def solve_circuit(path, mass_flow):
+            source = min(path, key=lambda row: row["coolant_flow_order"])
+            supply = {
+                "temperature_k": source["coolant_inlet_T_K"],
+                "pressure_pa": source["coolant_inlet_p_Pa"],
+            }
 
-                return add_layer_balance(rows, thermal, layer, chamber, coolant_flow, heat_capacity,
-                                         wall_cp=wall_cp)
-            return add_thermal_balance(rows, thermal, coolant_flow, heat_capacity, chamber.temperature_k)
+            def solve_thermal(heat_capacity):
+                if thermal is None:
+                    return None
+                if layer is not None:
+                    from sections.near_wall import add_layer_balance
 
-        coolant_loss, thermal_result = solve_coolant(
-            rows, passage, coolant_properties, flow_settings, coolant_flow, coolant_name, inlet, solve_thermal,
-            temperature_limit_k=coolant_limit,
-        )
+                    return add_layer_balance(path, thermal, layer, chamber, mass_flow, heat_capacity,
+                                             wall_cp=wall_cp)
+                return add_thermal_balance(path, thermal, mass_flow, heat_capacity, chamber.temperature_k)
+
+            name = source.get("coolant_circuit", "")
+            if name:
+                for row in path:
+                    row["coolant_circuit_mass_flow_kg_s"] = mass_flow
+            try:
+                loss, result = solve_coolant(
+                    path, passage, coolant_properties, flow_settings, mass_flow, coolant_name, supply,
+                    solve_thermal, temperature_limit_k=coolant_limit,
+                )
+            except ValueError as error:
+                if name:
+                    raise ValueError(f"{name} · {error}") from error
+                raise
+            return CoolingCircuitResult(
+                name, mass_flow, supply["pressure_pa"], loss, ThermalResult(*result) if result else None,
+            )
+
+        if inlet.get("dual_feed"):
+            paths = coolant_paths(rows)
+            share = inlet.get("chamber_flow_share", 0.3)
+            feeds = (coolant_flow * share, coolant_flow * (1 - share))
+            circuits = tuple(solve_circuit(path, mass_flow) for path, mass_flow in zip(paths, feeds))
+            coolant_loss = max(circuit.friction_loss_pa for circuit in circuits)
+            if thermal is not None:
+                hottest = max((circuit.thermal for circuit in circuits), key=lambda state: state.outlet_temperature_k)
+                thermal_summary = ThermalResult(hottest.inlet_temperature_k, hottest.outlet_temperature_k,
+                                                sum(circuit.thermal.heat_w for circuit in circuits))
+        else:
+            circuit = solve_circuit(rows, coolant_flow)
+            coolant_loss = circuit.friction_loss_pa
+            thermal_summary = circuit.thermal
         for row in rows:
             row["coolant_name"] = coolant_name
-        coolant_result = CoolantResult(
-            coolant_name, coolant_flow, coolant_loss, coolant_properties is None,
-        )
-        if thermal_result is not None:
-            thermal_summary = ThermalResult(*thermal_result)
+        coolant_result = CoolantResult(coolant_name, coolant_flow, coolant_loss, coolant_properties is None)
     checks = []
     critical_check = None
     if limits is not None:
@@ -210,7 +261,15 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
             "Критическая температура охладителя",
             "Критическая температура Tкр пользовательского вещества не задана.",
         ))
-    if coolant_result is not None and coolant_result.friction_loss_pa >= inlet["pressure_pa"]:
+    if circuits:
+        method_notes.append((
+            "Двойная подача",
+            "Два независимых прямоточных контура. Граница на начале сужения. "
+            "Потери и температура выхода проверяются по каждому контуру.",
+        ))
+    supply_insufficient = (any(circuit.outlet_pressure_pa <= 0 for circuit in circuits) if circuits else
+                           coolant_result is not None and coolant_result.friction_loss_pa >= inlet["pressure_pa"])
+    if supply_insufficient:
         method_notes.append((
             "Давление подачи",
             "Расчётные потери на трение исчерпывают давление подачи. Заданный расход недостижим.",
@@ -265,7 +324,7 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
 
         write_cooling_workbook(
             excel, rows, chamber.pressure_pa, checks=checks, boundaries=boundaries,
-            method_notes=method_notes, config=config, chamber=chamber,
+            method_notes=method_notes, config=config, chamber=chamber, circuits=circuits,
         )
     if plot is not None:
         save_mesh_plot(plot, contour, rows, boundaries=boundaries, inlet=inlet)
@@ -277,5 +336,5 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
         checks=checks, critical_check=critical_check, csv_path=output.resolve(),
         excel_path=excel.resolve() if excel is not None else None,
         mesh_plot_path=plot.resolve() if plot is not None else None,
-        coolant_temperature_limit_k=coolant_limit,
+        coolant_temperature_limit_k=coolant_limit, cooling_circuits=circuits,
     )
