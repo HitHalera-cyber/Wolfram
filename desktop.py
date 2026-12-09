@@ -104,6 +104,7 @@ FORM = (
             Field("vacuum_thrust_n", "Тяга в пустоте P_п, Н"),
             Field("chamber_pressure_pa", "Давление в камере p_кс, МПа", scale=1e6),
             Field("exit_pressure_pa", "Давление на срезе pₐ, МПа", scale=1e6),
+            Field("use_directive_core", "Использовать параметры ядра из варианта", bool, default=True),
             Field("mixture_ratio", "Фиксированное K_m (по желанию)", required=False),
             Field("mixture_ratio_bounds", "Границы подбора K_m (мин.; макс.)", list),
         )),
@@ -440,6 +441,8 @@ class DesktopApp:
                 group.columnconfigure(1, weight=1)
                 column_rows[index] += len(fields) + 1
                 for row, field in enumerate(fields):
+                    if path == "operating" and field.key == "use_directive_core" and "core" not in table:
+                        continue
                     value = table.get(field.key)
                     initial = field.display(value) if value is not None else field.default
                     if path == "cooling.flow" and field.key == "component_flow_fraction" and value is None:
@@ -619,9 +622,11 @@ class DesktopApp:
         self.busy_buttons.append(button)
 
     def build_core_readout(self, parent):
-        title = ("Параметры ядра · из варианта" if "core" in self.document["operating"]
-                 else "Параметры ядра · RocketCEA")
-        frame = ttk.LabelFrame(parent, text=title, style="Section.TLabelframe", padding=12)
+        frame = ttk.LabelFrame(parent, style="Section.TLabelframe", padding=12)
+        self.core_readout = frame
+        self.refresh_core_source()
+        if "operating.use_directive_core" in self.fields:
+            self.fields["operating.use_directive_core"][1].trace_add("write", self.refresh_core_source)
         frame.pack(fill="x")
         frame.columnconfigure(1, weight=1)
         for row, (key, label, _) in enumerate(CORE_OUTPUTS):
@@ -632,6 +637,13 @@ class DesktopApp:
                 row=row, column=1, sticky="w", pady=5,
             )
         self.add_preview_button(parent, "Рассчитать ядро")
+
+    def refresh_core_source(self, *_):
+        source_field = self.fields.get("operating.use_directive_core")
+        directive = source_field is not None and source_field[1].get()
+        title = "Параметры ядра · из варианта" if directive else "Параметры ядра · RocketCEA"
+        self.core_readout.configure(text=title)
+        self.fields["operating.mixture_ratio"][3].configure(state="disabled" if directive else "normal")
 
     def reset_geometry_plot(self):
         if self.plot_canvas is not None:
@@ -963,6 +975,8 @@ def verify_packaged_app(directory):
         save_variant(load_variant(DEFAULT_CONFIG), source)
         app = DesktopApp(root, source)
         app.fields[WALL_CP_FLAG][1].set(True)
+        if "operating.use_directive_core" in app.fields:
+            app.fields["operating.use_directive_core"][3].invoke()
         result = run_desktop_calculation(app.draft().unwrap(), output_dir=directory, config_path=source)
         wall_cp = {row["near_wall_cp_at_wall_J_kg_K"] for row in result.rows}
         if len(wall_cp) < 2 or not all(math.isfinite(cp) and cp > 0 for cp in wall_cp):
@@ -980,10 +994,12 @@ def verify_packaged_app(directory):
         if result.thermal is None or len(result.checks) != 4:
             raise RuntimeError("The bundled sample did not return the expected sections and checks.")
         exit_pressure = app.document["operating"]["exit_pressure_pa"]
-        if not math.isclose(result.rows[-1]["p_Pa"], exit_pressure, rel_tol=1e-10):
+        if not math.isclose(result.rows[-1]["p_Pa"], exit_pressure, rel_tol=2e-6):
             raise RuntimeError("The calculated nozzle exit pressure differs from the variant.")
+        if len({row["gamma"] for row in result.rows}) < 2:
+            raise RuntimeError("The equilibrium CEA gamma did not vary across the nozzle.")
         if not all(math.isclose(row["rho_kg_m3"] * row["u_m_s"] * row["F_m2"],
-                                result.chamber.mass_flow_kg_s, rel_tol=1e-10) for row in result.rows):
+                                result.chamber.mass_flow_kg_s, rel_tol=1e-4) for row in result.rows):
             raise RuntimeError("The gas mass flow is inconsistent across the nozzle sections.")
         log.write_text(
             f"PASS: {len(result.rows)} sections, CSV, XLSX and PNG generated.\n"

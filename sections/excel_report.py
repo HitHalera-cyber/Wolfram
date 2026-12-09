@@ -146,7 +146,7 @@ def _variant_inputs(config, chamber, coolant_inlet):
     layer = cooling.get("near_wall_layer", {})
     limits = cooling.get("limits", {})
     radiation = config.get("radiation", {})
-    core_source = "Заданные параметры" if "core" in operating else "RocketCEA"
+    core_source = "RocketCEA" if chamber.section_flow is not None else "Заданные параметры"
     custom_details = []
     for role, label in (("fuel", "Горючее"), ("oxidizer", "Окислитель")):
         component = operating.get("custom_components", {}).get(operating[role])
@@ -275,6 +275,10 @@ def write_cooling_workbook(path, rows, chamber_pressure_pa, *, checks=(), bounda
             ("D, м", "D_m"), ("D/Dкр", "D_over_D_throat"), ("F, м²", "F_m2"),
             ("F/Fкр", "F_over_F_throat"), ("Δx, м", "dx_to_next_m"),
             ("Δs, м", "ds_to_next_m"), ("ΔF стенки, м²", "wall_area_to_next_m2"),
+        )),
+        ("Газ по сечениям", (
+            ("k", "gamma"), ("Мах", "Mach"), ("T газа, К", "T_K"), ("p газа, Па", "p_Pa"),
+            ("ρ газа, кг/м³", "rho_kg_m3"), ("Скорость газа, м/с", "u_m_s"),
         )),
         ("5.3 Лучистый поток", (("q излучения, Вт/м²", "radiative_heat_flux_W_m2"),)),
         ("5.4 Геометрия тракта", passage_columns),

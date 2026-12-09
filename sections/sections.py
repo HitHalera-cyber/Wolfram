@@ -150,7 +150,7 @@ class GradedMesh:
         return [*stations, points[-1]]
 
 
-def make_sections(points, max_step, throat_step, t0, p0, gamma, gas_constant, *, mesh=None):
+def make_sections(points, max_step, throat_step, t0, p0, gamma, gas_constant, *, mesh=None, section_flow=None):
     throat = min(range(len(points)), key=lambda index: points[index][1])
     if not 0 < throat < len(points) - 1:
         raise ValueError("Критическое сечение должно находиться внутри контура.")
@@ -178,10 +178,15 @@ def make_sections(points, max_step, throat_step, t0, p0, gamma, gas_constant, *,
     for i, (x, radius, label) in enumerate(stations):
         diameter = 2 * radius
         ratio = (radius / throat_radius) ** 2
-        mach = mach_at_section(ratio, gamma, x > throat_x)
-        temperature = t0 / (1 + (gamma - 1) * mach**2 / 2)
-        pressure = p0 * (temperature / t0) ** (gamma / (gamma - 1))
-        velocity = mach * math.sqrt(gamma * gas_constant * temperature)
+        if section_flow is None:
+            mach = mach_at_section(ratio, gamma, x > throat_x)
+            temperature = t0 / (1 + (gamma - 1) * mach**2 / 2)
+            pressure = p0 * (temperature / t0) ** (gamma / (gamma - 1))
+            density = pressure / (gas_constant * temperature)
+            velocity = mach * math.sqrt(gamma * gas_constant * temperature)
+            local_gamma = gamma
+        else:
+            mach, temperature, pressure, density, velocity, local_gamma = section_flow(ratio, x > throat_x)
         dx = ds = wall_area = ""
         if i < len(stations) - 1:
             next_x, next_radius, _ = stations[i + 1]
@@ -212,8 +217,7 @@ def make_sections(points, max_step, throat_step, t0, p0, gamma, gas_constant, *,
             "dx_to_next_m": dx, "ds_to_next_m": ds,
             "wall_area_to_next_m2": wall_area,
             "Mach": mach, "T_K": temperature, "p_Pa": pressure,
-            "rho_kg_m3": pressure / (gas_constant * temperature),
-            "u_m_s": velocity,
+            "rho_kg_m3": density, "u_m_s": velocity, "gamma": local_gamma,
             "beta": velocity / math.sqrt(2 * gamma * gas_constant * t0 / (gamma - 1)),
         })
     return rows

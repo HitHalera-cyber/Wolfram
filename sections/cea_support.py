@@ -143,3 +143,54 @@ def equilibrium_heat_capacity(operating, mixture_ratio):
             return solve(temperature, exclusions)
 
     return heat_capacity
+
+
+def equilibrium_nozzle_sections(cea, pressure_pa, mixture_ratio, exit_pressure_pa):
+    """Provide the throat area ratio at the exit and sample CEA states by section."""
+    from rocketcea.cea_obj import py_cea
+
+    solver = cea.cea_obj
+    pressure_bar = pressure_pa / 100_000
+
+    def state(index):
+        mach = float(py_cea.rockt.vmoc[index])
+        temperature = float(py_cea.prtout.ttt[index])
+        pressure = float(py_cea.prtout.ppp[index]) * 100_000
+        gas_gamma = float(py_cea.prtout.gammas[index])
+        velocity = mach * float(py_cea.rockt.sonvel[index])
+        specific_volume = float(py_cea.prtout.vlm[index]) / 100_000
+        if not (all(isfinite(value) and value > 0 for value in
+                    (mach, temperature, pressure, velocity, specific_volume)) and
+                isfinite(gas_gamma) and gas_gamma > 1):
+            raise ValueError("RocketCEA не получила состояние газа в одном из сечений сопла.")
+        return mach, temperature, pressure, 1 / specific_volume, velocity, gas_gamma
+
+    with _creation_lock:
+        solver.setupCards(Pc=pressure_bar, pc_units="bar", MR=mixture_ratio, eps=None,
+                          PcOvPe=pressure_pa / exit_pressure_pa)
+        exit_state = state(solver.i_exit)
+        throat_state = state(solver.i_thrt)
+        exit_area_ratio = float(py_cea.rockt.aeat[solver.i_exit])
+    if not (exit_state[0] > 1 and isclose(exit_state[2], exit_pressure_pa, rel_tol=2e-6)
+            and isfinite(exit_area_ratio) and exit_area_ratio > 1):
+        raise ValueError("RocketCEA не получила сверхзвуковой срез при заданном давлении.")
+
+    @lru_cache(maxsize=4096)
+    def section(area, downstream):
+        # The scalar area-ratio fields in RocketCEA 1.2.3 use six decimal places.
+        if round(area, 6) <= 1:
+            return throat_state
+        if downstream and isclose(area, exit_area_ratio, rel_tol=1e-12):
+            return exit_state
+        with _creation_lock:
+            solver.setupCards(Pc=pressure_bar, pc_units="bar", MR=mixture_ratio,
+                              eps=area if downstream else None, subar=None if downstream else area)
+            index = solver.i_exit
+            if not isclose(float(py_cea.rockt.aeat[index]), area, rel_tol=1e-6):
+                raise ValueError(f"RocketCEA не получила сечение с F/Fкр = {area:.7g}.")
+            sample = state(index)
+        if (sample[0] > 1) != downstream:
+            raise ValueError(f"RocketCEA вернула неверную ветвь течения при F/Fкр = {area:.7g}.")
+        return sample
+
+    return exit_area_ratio, exit_state[5], section

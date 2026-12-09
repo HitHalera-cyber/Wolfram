@@ -57,7 +57,7 @@ def validate_config(config):
     operating = table("operating")
     _fields(operating, "operating", strings="fuel oxidizer",
             numbers="vacuum_thrust_n chamber_pressure_pa exit_pressure_pa", arrays="mixture_ratio_bounds",
-            optional_numbers="mixture_ratio")
+            optional_numbers="mixture_ratio", optional_booleans="use_directive_core")
     if "mixture_ratio" in operating and operating["mixture_ratio"] <= 0:
         raise ValueError("Фиксированное массовое отношение O/F должно быть больше нуля.")
     components = table("operating.custom_components", operating, required=False)
@@ -69,8 +69,6 @@ def validate_config(config):
         raise ValueError("Поле operating.mixture_ratio_bounds должно содержать два конечных числа.")
     core = table("operating.core", operating, required=False)
     if core is not None:
-        if "mixture_ratio" in operating:
-            raise ValueError("Для фиксированного O/F с расчётом ядра RocketCEA удали блок [operating.core].")
         _fields(core, "operating.core",
                 numbers="temperature_k mixture_ratio stoichiometric_ratio excess_oxidizer mass_flow_kg_s gamma")
 

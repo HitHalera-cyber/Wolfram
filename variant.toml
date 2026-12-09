@@ -10,19 +10,21 @@ engine_type = "ЖРД"
 stage = "Пробный вариант"
 oxidizer = "LOX"
 fuel = "Kerosene"
-# Тяга в пустоте, Н. По ней считается расход, если блок operating.core удалён.
+# Тяга в пустоте, Н. По ней считается расход в автоматическом режиме.
 vacuum_thrust_n = 950000.0
 # Давление в камере, Па.
 chamber_pressure_pa = 9000000.0
 # Давление на срезе сопла, Па.
 exit_pressure_pa = 31000.0
-# Границы подбора массового отношения O/F, если блок operating.core удалён.
+# true — взять ядро из operating.core, false — рассчитать ядро и поток через RocketCEA.
+use_directive_core = true
+# Границы подбора массового отношения O/F в автоматическом режиме.
 mixture_ratio_bounds = [0.5, 5.0]
-# Чтобы задать O/F с расчётом ядра RocketCEA, удали [operating.core] и укажи mixture_ratio.
+# Чтобы задать O/F с расчётом ядра RocketCEA, укажи use_directive_core = false и mixture_ratio.
 # Пользовательские компоненты сохраняются в [operating.custom_components."Имя"].
 
 [operating.core]
-# Директивные данные табл. 5.1. При наличии этого блока они задают расчёт ядра.
+# Директивные данные табл. 5.1 для режима use_directive_core = true.
 # Температура торможения ядра, К.
 temperature_k = 3740.0
 # Заданное массовое отношение O/F.

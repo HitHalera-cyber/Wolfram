@@ -92,7 +92,7 @@ def _calculate_geometry(config, *, include_radiation=False):
             contour = passage.mark_pitch_transitions(contour)
     rows = make_sections(
         contour, None, None, chamber.temperature_k, chamber.pressure_pa,
-        chamber.gamma, chamber.gas_constant, mesh=mesh,
+        chamber.gamma, chamber.gas_constant, mesh=mesh, section_flow=chamber.section_flow,
     )
     if cooling is not None:
         add_cooling_geometry(rows, passage, boundaries)
@@ -199,8 +199,8 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
         critical_check = check_outlet_critical_temperature(rows)
         checks.append(critical_check)
     method_notes = [
-        ("Газовый тракт", "Сечения и давление рассчитаны по изоэнтропической модели с постоянным k. "
-         "Для автоматического ядра расход по тяге определяется через удельный импульс RocketCEA."),
+        ("Газовый тракт", "Равновесный расчёт RocketCEA по сечениям с местным k."
+         if chamber.section_flow is not None else "Изоэнтропическая модель с заданным постоянным k."),
         ("Гидравлика", "§5.2 учитывает трение. Предел табл. 5.1 относится к давлению в камере."),
     ]
     if chamber.nozzle_note:
