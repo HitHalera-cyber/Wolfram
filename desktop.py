@@ -9,7 +9,6 @@ import sys
 import tempfile
 import tkinter as tk
 import traceback
-from collections.abc import MutableMapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,6 +26,18 @@ MUTED = "#50677b"
 ACCENT = "#176b98"
 FONT = "Segoe UI" if sys.platform == "win32" else "DejaVu Sans"
 
+DUAL_FEED_FLAG = "cooling.inlet.dual_feed"
+SECOND_FEED_FIELDS = ("chamber_flow_share", "second_temperature_k", "second_pressure_pa")
+COOLANT_LIMIT_FLAG = "cooling.limits.use_coolant_limit"
+COOLANT_LIMIT_FIELD = "cooling.limits.coolant_max_k"
+NEAR_WALL_PATH = "cooling.near_wall_layer"
+WALL_CP_FLAG = f"{NEAR_WALL_PATH}.equilibrium_wall_cp"
+WALL_CP_FIELD = f"{NEAR_WALL_PATH}.cp_at_wall_j_kg_k"
+NEAR_WALL_OUTPUTS = {
+    "mixture_ratio", "excess_oxidizer", "cp_gas_j_kg_k", "gas_constant_j_kg_k", "viscosity_pa_s",
+}
+NEAR_WALL_EXCESS = {"Горючее": "fuel", "Окислитель": "oxidizer"}
+
 PASSAGES = {
     "Прямоугольные рёбра": "rectangular",
     "Гофрированная проставка": "corrugated",
@@ -40,7 +51,7 @@ class Field:
     label: str
     kind: type = float
     choices: dict | None = None
-    default: str = ""
+    default: str | bool = ""
     required: bool = True
     scale: float = 1.0
 
@@ -54,6 +65,8 @@ class Field:
         return str(value)
 
     def parse(self, text):
+        if self.kind is bool:
+            return text
         value = text.strip()
         if self.choices:
             if value not in self.choices:
@@ -93,6 +106,7 @@ FORM = (
             Field("vacuum_thrust_n", "Тяга в пустоте P_п, Н"),
             Field("chamber_pressure_pa", "Давление в камере p_кс, МПа", scale=1e6),
             Field("exit_pressure_pa", "Давление на срезе pₐ, МПа", scale=1e6),
+            Field("use_directive_core", "Использовать параметры ядра из варианта", bool, default=True),
             Field("mixture_ratio", "Фиксированное K_m (по желанию)", required=False),
             Field("mixture_ratio_bounds", "Границы подбора K_m (мин.; макс.)", list),
         )),
@@ -124,9 +138,13 @@ FORM = (
             Field("corrugation_angle_deg", "Поперечный угол гофра γ_гоф, °"),
         )),
         ("Подача охладителя", "cooling.inlet", (
-            Field("at", "Место подачи", choices={"Срез · противоток": "срез", "Головка · прямоток": "головка"}),
+            Field("dual_feed", "Двойная подача · головка и начало сужения", bool, default=False),
+            Field("at", "Место одиночной подачи", choices={"Срез · противоток": "срез", "Головка · прямоток": "головка"}),
             Field("temperature_k", "Температура подачи T_охл,вх, К"),
             Field("pressure_pa", "Давление подачи p_охл,вх, МПа", scale=1e6),
+            Field("chamber_flow_share", "Доля расхода в камеру", default="0.3"),
+            Field("second_temperature_k", "Температура второй подачи, К", required=False),
+            Field("second_pressure_pa", "Давление второй подачи, МПа", scale=1e6, required=False),
         )),
         ("Охладитель", "cooling.flow", (
             Field("component", "Компонент", choices={"Горючее": "fuel", "Окислитель": "oxidizer"}, default="Горючее"),
@@ -144,16 +162,17 @@ FORM = (
                   choices={"(4.4) · местная": "4.4", "(4.2) · интегральная": "4.2"}, default="(4.4) · местная"),
             Field("wall_conductivity_w_m_k", "Теплопроводность стенки λ_ст, Вт/(м·К)"),
         )),
-        ("Пристеночный слой", "cooling.near_wall_layer", (
+        ("Пристеночный слой", NEAR_WALL_PATH, (
             Field("temperature_k", "Температура торможения T_0г, К"),
+            Field("prandtl", "Число Прандтля Pr"),
+            Field("nonisobaric_factor", "Коэффициент неизобаричности ε_неиз"),
+            Field("equilibrium_wall_cp", "Равновесная теплоёмкость у стенки · RocketCEA", bool, default=False),
+            Field("cp_at_wall_j_kg_k", "Теплоёмкость у стенки c_p,г.ст, Дж/(кг·К)", required=False),
             Field("mixture_ratio", "Массовое отношение K_m,ст"),
             Field("excess_oxidizer", "Коэффициент избытка α_ок,ст"),
             Field("cp_gas_j_kg_k", "Теплоёмкость газа c_p,г, Дж/(кг·К)"),
-            Field("cp_at_wall_j_kg_k", "Теплоёмкость у стенки c_p,г.ст, Дж/(кг·К)"),
             Field("gas_constant_j_kg_k", "Газовая постоянная R_г, Дж/(кг·К)"),
             Field("viscosity_pa_s", "Динамическая вязкость μ_г, Па·с"),
-            Field("prandtl", "Число Прандтля Pr"),
-            Field("nonisobaric_factor", "Коэффициент неизобаричности ε_неиз"),
         )),
         ("Излучение", "radiation", (
             Field("wall_emissivity", "Степень черноты стенки ε_ст"),
@@ -166,7 +185,8 @@ FORM = (
         ("Допустимые значения", "cooling.limits", (
             Field("wall_gas_max_k", "Предел горячей стенки T_ст.г.доп, К"),
             Field("wall_coolant_max_k", "Предел холодной стенки T_ст.охл.доп, К"),
-            Field("coolant_max_k", "Предел охладителя T_охл.доп, К"),
+            Field("use_coolant_limit", "Использовать заданный предел охладителя", bool, default=False),
+            Field("coolant_max_k", "Предел охладителя T_охл.доп, К", required=False),
             Field("pressure_loss_max_percent", "Допустимые потери Δp_доп, %"),
         )),
         ("Имена отчётов", "files", (
@@ -216,9 +236,6 @@ def write_calculation_error():
 
 def parse_desktop_variant(text):
     document = tomlkit.parse(text)
-    operating = document.get("operating")
-    if isinstance(operating, MutableMapping):
-        operating.pop("core", None)
     validate_config(document.unwrap())
     return document
 
@@ -257,7 +274,8 @@ class DesktopApp:
         self.preview_job = False
         self.propellants = self.load_propellants()
         self.core_values = {key: tk.StringVar(value="—") for key, _, _ in CORE_OUTPUTS}
-        self.preview_buttons = []
+        self.busy_buttons = []
+        self.near_wall_excess = tk.StringVar(value="Горючее")
         self.plot_canvas = None
         self.geometry_is_current = False
         self.title = tk.StringVar()
@@ -369,11 +387,15 @@ class DesktopApp:
             card = tk.Frame(cards, background="white", padx=12, pady=9)
             card.grid(row=0, column=index, padx=(0, 8), sticky="nsew")
             cards.columnconfigure(index, weight=1, uniform="cards")
-            tk.Label(card, text=label, font=(FONT, 9), bg="white", fg=MUTED).pack(anchor="w")
+            caption = tk.Label(card, text=label, font=(FONT, 9), bg="white", fg=MUTED)
+            caption.pack(anchor="w")
+            if key == "outlet":
+                self.outlet_caption = caption
             value = tk.StringVar(value="—")
             self.result_cards[key] = value
             tk.Label(card, textvariable=value, font=(FONT, 17, "bold"), bg="white", fg=INK).pack(anchor="w")
 
+        self.circuit_lines = ttk.Label(self.results, justify="left")
         columns = ("name", "value", "limit", "section", "status")
         self.checks = ttk.Treeview(self.results, columns=columns, show="headings", height=7)
         for column, title, width in zip(columns, (
@@ -394,7 +416,7 @@ class DesktopApp:
     def populate(self):
         self.title.set(self.source_path.name)
         self.fields.clear()
-        self.preview_buttons.clear()
+        self.busy_buttons.clear()
         for value in self.core_values.values():
             value.set("—")
         self.reset_geometry_plot()
@@ -426,11 +448,14 @@ class DesktopApp:
                 group.columnconfigure(1, weight=1)
                 column_rows[index] += len(fields) + 1
                 for row, field in enumerate(fields):
+                    if path == "operating" and field.key == "use_directive_core" and "core" not in table:
+                        continue
                     value = table.get(field.key)
                     initial = field.display(value) if value is not None else field.default
                     if path == "cooling.flow" and field.key == "component_flow_fraction" and value is None:
                         initial = str(table.get("fuel_flow_fraction", 1.0))
-                    variable = tk.StringVar(value=initial)
+                    variable_type = tk.BooleanVar if field.kind is bool else tk.StringVar
+                    variable = variable_type(value=initial)
                     label = ttk.Label(group, text=field.label, style="Form.TLabel",
                                       wraplength=165 if one_column else 205)
                     label.grid(row=row, column=0, sticky="w", padx=(0, 10), pady=4)
@@ -438,7 +463,11 @@ class DesktopApp:
                     choices = list(field.choices) if field.choices else None
                     if path == "operating" and field.key in ("fuel", "oxidizer"):
                         choices = self.component_choices(key)
-                    if choices:
+                    if field.kind is bool:
+                        widget = ttk.Checkbutton(group, variable=variable)
+                    elif path == NEAR_WALL_PATH and field.key in NEAR_WALL_OUTPUTS:
+                        widget = ttk.Label(group, textvariable=variable, style="Form.TLabel")
+                    elif choices:
                         widget = ttk.Combobox(group, textvariable=variable, values=choices,
                                               state="readonly", width=13 if one_column else 16)
                     else:
@@ -453,14 +482,85 @@ class DesktopApp:
                     buttons = ttk.Frame(group)
                     buttons.grid(row=len(fields), columnspan=2, sticky="w", pady=(8, 0))
                     for role, title in (("fuel", "Своё горючее…"), ("oxidizer", "Свой окислитель…")):
-                        ttk.Button(buttons, text=title, command=lambda role=role: self.edit_component(role)).pack(
-                            side="left", padx=(0, 6),
-                        )
+                        button = ttk.Button(buttons, text=title, command=lambda role=role: self.edit_component(role))
+                        button.pack(side="left", padx=(0, 6))
+                        self.busy_buttons.append(button)
+                if path == NEAR_WALL_PATH:
+                    self.build_near_wall_controls(group, len(fields))
+                    self.fields[WALL_CP_FLAG][1].trace_add("write", self.refresh_wall_cp)
+                    self.refresh_wall_cp()
+                if path == "cooling.inlet":
+                    self.fields[DUAL_FEED_FLAG][1].trace_add("write", self.refresh_dual_feed)
+                    self.refresh_dual_feed()
+                if path == "cooling.limits":
+                    self.fields[COOLANT_LIMIT_FLAG][1].trace_add("write", self.refresh_coolant_limit)
+                    self.refresh_coolant_limit()
             if one_column:
                 self.add_preview_button(columns[0], "Построить геометрию")
             elif groups[0][1] == "operating":
                 self.build_core_readout(columns[1])
         self.refresh_passage()
+
+    def build_near_wall_controls(self, group, row):
+        ttk.Label(group, text="Компонент в избытке", style="Form.TLabel").grid(
+            row=row, column=0, sticky="w", pady=4,
+        )
+        self.near_wall_choice = ttk.Combobox(
+            group, textvariable=self.near_wall_excess, values=list(NEAR_WALL_EXCESS),
+            state="readonly", width=16,
+        )
+        self.near_wall_choice.grid(row=row, column=1, sticky="ew", pady=4)
+        button = ttk.Button(group, text="Заполнить из RocketCEA", command=self.start_near_wall_calculation)
+        button.grid(row=row + 1, columnspan=2, sticky="w", pady=(8, 0))
+        self.busy_buttons.append(button)
+
+    def start_near_wall_calculation(self):
+        from sections.near_wall_cea import calculate_near_wall_properties
+
+        keys = (
+            "operating.fuel", "operating.oxidizer", "operating.chamber_pressure_pa",
+            f"{NEAR_WALL_PATH}.temperature_k",
+        )
+        try:
+            values = [self.fields[key][0].parse(self.fields[key][1].get()) for key in keys]
+        except ValueError as error:
+            self.show_error(error)
+            return
+        fuel, oxidizer, pressure, temperature = values
+        operating = {
+            "fuel": fuel, "oxidizer": oxidizer, "chamber_pressure_pa": pressure,
+            "custom_components": self.document["operating"].unwrap().get("custom_components"),
+        }
+        excess = NEAR_WALL_EXCESS[self.near_wall_excess.get()]
+        inputs = [self.fields[key][3] for key in keys]
+        inputs.append(self.near_wall_choice)
+        states = [(widget, widget.cget("state")) for widget in inputs]
+        for widget, _ in states:
+            widget.configure(state="disabled")
+        self.set_running(True)
+        self.status.set("Расчёт свойств пристеночного газа…")
+        self.job = self.executor.submit(calculate_near_wall_properties, operating, temperature, excess)
+        self.root.after(70, self.poll_near_wall_calculation, states)
+
+    def poll_near_wall_calculation(self, states):
+        if not self.job.done():
+            self.root.after(70, self.poll_near_wall_calculation, states)
+            return
+        self.set_running(False)
+        for widget, state in states:
+            widget.configure(state=state)
+        try:
+            properties = self.job.result()
+        except ImportError as error:
+            self.show_error(f"Не загрузилась библиотека расчёта. {error}")
+            return
+        except Exception as error:
+            self.show_error(error)
+            return
+        for name, value in properties.items():
+            field, variable, *_ = self.fields[f"{NEAR_WALL_PATH}.{name}"]
+            variable.set(field.display(value))
+        self.status.set("Свойства пристеночного газа рассчитаны.")
 
     def component_choices(self, field_key):
         custom = self.document["operating"].get("custom_components", {})
@@ -529,10 +629,14 @@ class DesktopApp:
     def add_preview_button(self, parent, label):
         button = ttk.Button(parent, text=label, command=self.start_geometry_preview)
         button.pack(anchor="w", pady=(8, 0))
-        self.preview_buttons.append(button)
+        self.busy_buttons.append(button)
 
     def build_core_readout(self, parent):
-        frame = ttk.LabelFrame(parent, text="Параметры ядра · RocketCEA", style="Section.TLabelframe", padding=12)
+        frame = ttk.LabelFrame(parent, style="Section.TLabelframe", padding=12)
+        self.core_readout = frame
+        self.refresh_core_source()
+        if "operating.use_directive_core" in self.fields:
+            self.fields["operating.use_directive_core"][1].trace_add("write", self.refresh_core_source)
         frame.pack(fill="x")
         frame.columnconfigure(1, weight=1)
         for row, (key, label, _) in enumerate(CORE_OUTPUTS):
@@ -543,6 +647,13 @@ class DesktopApp:
                 row=row, column=1, sticky="w", pady=5,
             )
         self.add_preview_button(parent, "Рассчитать ядро")
+
+    def refresh_core_source(self, *_):
+        source_field = self.fields.get("operating.use_directive_core")
+        directive = source_field is not None and source_field[1].get()
+        title = "Параметры ядра · из варианта" if directive else "Параметры ядра · RocketCEA"
+        self.core_readout.configure(text=title)
+        self.fields["operating.mixture_ratio"][3].configure(state="disabled" if directive else "normal")
 
     def reset_geometry_plot(self):
         if self.plot_canvas is not None:
@@ -600,10 +711,33 @@ class DesktopApp:
                     else:
                         element.grid_remove()
 
+    def refresh_dual_feed(self, *_):
+        enabled = self.fields[DUAL_FEED_FLAG][1].get()
+        for name in SECOND_FEED_FIELDS:
+            _, _, _, widget, _, label = self.fields[f"cooling.inlet.{name}"]
+            for element in (widget, label):
+                if enabled:
+                    element.grid()
+                else:
+                    element.grid_remove()
+        self.fields["cooling.inlet.at"][3].configure(state="disabled" if enabled else "readonly")
+
+    def refresh_coolant_limit(self, *_):
+        enabled = self.fields[COOLANT_LIMIT_FLAG][1].get()
+        self.fields[COOLANT_LIMIT_FIELD][3].configure(state="normal" if enabled else "disabled")
+
+    def refresh_wall_cp(self, *_):
+        equilibrium = self.fields[WALL_CP_FLAG][1].get()
+        self.fields[WALL_CP_FIELD][3].configure(state="disabled" if equilibrium else "normal")
+
     def draft(self, *, validate=True):
         document = copy.deepcopy(self.document)
         for key, (field, variable, initial, widget, _, _) in self.fields.items():
             text = variable.get()
+            if key == COOLANT_LIMIT_FIELD and not self.fields[COOLANT_LIMIT_FLAG][1].get():
+                continue
+            if key == WALL_CP_FIELD and self.fields[WALL_CP_FLAG][1].get():
+                continue
             if text == initial or not widget.winfo_manager():
                 continue
             path, _, name = key.rpartition(".")
@@ -749,7 +883,7 @@ class DesktopApp:
         self.root.after(70, self.poll_calculation)
 
     def set_running(self, running):
-        for button in (self.run_button, self.open_button, self.save_button, self.edit_button, *self.preview_buttons):
+        for button in (self.run_button, self.open_button, self.save_button, self.edit_button, *self.busy_buttons):
             button.configure(state="disabled" if running else "normal")
 
     def poll_calculation(self):
@@ -780,6 +914,8 @@ class DesktopApp:
 
     def clear_results(self):
         self.result = None
+        self.outlet_caption.configure(text="Охладитель на выходе")
+        self.circuit_lines.pack_forget()
         self.checks.delete(*self.checks.get_children())
         for value in self.result_cards.values():
             value.set("—")
@@ -791,8 +927,25 @@ class DesktopApp:
         self.result_cards["sections"].set(str(len(result.rows)))
         temperature = max((row.get("wall_gas_side_T_K", 0) for row in result.rows), default=0)
         self.result_cards["wall"].set(f"{temperature:.1f} К" if result.thermal else "—")
-        self.result_cards["outlet"].set(f"{result.thermal.outlet_temperature_k:.1f} К" if result.thermal else "—")
+        coolant_limit = result.coolant_temperature_limit_k
+        if coolant_limit is not None:
+            self.outlet_caption.configure(text="Предел охладителя")
+            self.result_cards["outlet"].set(f"{coolant_limit:g} К")
+        else:
+            caption = "Макс. температура на выходе" if result.cooling_circuits else "Охладитель на выходе"
+            self.outlet_caption.configure(text=caption)
+            self.result_cards["outlet"].set(f"{result.thermal.outlet_temperature_k:.1f} К" if result.thermal else "—")
         self.result_cards["loss"].set(f"{result.coolant.friction_loss_pa / 1e6:.2f} МПа" if result.coolant else "—")
+        if result.cooling_circuits:
+            summaries = []
+            for circuit in result.cooling_circuits:
+                temperature = f" · выход {circuit.thermal.outlet_temperature_k:.1f} К" if circuit.thermal else ""
+                summaries.append(f"{circuit.name} · {circuit.mass_flow_kg_s:.2f} кг/с{temperature}"
+                                 f" · Δp {circuit.friction_loss_pa / 1e6:.3f} МПа")
+            self.circuit_lines.configure(text="\n".join(summaries))
+            self.circuit_lines.pack(anchor="w", pady=(0, 9), before=self.checks)
+        else:
+            self.circuit_lines.pack_forget()
         self.checks.delete(*self.checks.get_children())
         for check in result.checks:
             warning = check.first_exceeded is not None
@@ -854,7 +1007,13 @@ def verify_packaged_app(directory):
         source = directory / "variant.toml"
         save_variant(load_variant(DEFAULT_CONFIG), source)
         app = DesktopApp(root, source)
+        app.fields[WALL_CP_FLAG][1].set(True)
+        if "operating.use_directive_core" in app.fields:
+            app.fields["operating.use_directive_core"][3].invoke()
         result = run_desktop_calculation(app.draft().unwrap(), output_dir=directory, config_path=source)
+        wall_cp = {row["near_wall_cp_at_wall_J_kg_K"] for row in result.rows}
+        if len(wall_cp) < 2 or not all(math.isfinite(cp) and cp > 0 for cp in wall_cp):
+            raise RuntimeError("The equilibrium wall heat capacity did not vary across the sections.")
         app.show_geometry(result)
         app.show_results(result)
         from numpy import __version__ as numpy_version
@@ -865,10 +1024,33 @@ def verify_packaged_app(directory):
         for report in (result.csv_path, result.excel_path, result.mesh_plot_path):
             if report is None or not report.is_file() or report.stat().st_size == 0:
                 raise RuntimeError(f"Missing report: {report}")
-        if len(result.rows) != 261 or result.thermal is None or len(result.checks) != 5:
+        if result.thermal is None or len(result.checks) != 4:
             raise RuntimeError("The bundled sample did not return the expected sections and checks.")
+        exit_pressure = app.document["operating"]["exit_pressure_pa"]
+        if not math.isclose(result.rows[-1]["p_Pa"], exit_pressure, rel_tol=2e-6):
+            raise RuntimeError("The calculated nozzle exit pressure differs from the variant.")
+        if len({row["gamma"] for row in result.rows}) < 2:
+            raise RuntimeError("The equilibrium CEA gamma did not vary across the nozzle.")
+        if not all(math.isclose(row["rho_kg_m3"] * row["u_m_s"] * row["F_m2"],
+                                result.chamber.mass_flow_kg_s, rel_tol=1e-4) for row in result.rows):
+            raise RuntimeError("The gas mass flow is inconsistent across the nozzle sections.")
+        app.fields[DUAL_FEED_FLAG][3].invoke()
+        app.fields[WALL_CP_FLAG][1].set(False)
+        app.fields["cooling.inlet.second_temperature_k"][1].set("290")
+        split_output = directory / "dual-feed"
+        split_output.mkdir(exist_ok=True)
+        split_result = run_desktop_calculation(app.draft().unwrap(), output_dir=split_output, config_path=source)
+        if len(split_result.cooling_circuits) != 2 or len(split_result.rows) != len(result.rows) + 1:
+            raise RuntimeError("The dual-feed variant did not create two circuits with a shared boundary.")
+        first, second = split_result.cooling_circuits
+        if not (math.isclose(first.mass_flow_kg_s + second.mass_flow_kg_s,
+                             split_result.coolant.mass_flow_kg_s, rel_tol=1e-12)
+                and second.thermal.inlet_temperature_k == 290):
+            raise RuntimeError("The dual-feed variant did not preserve the feed conditions.")
+        app.show_results(split_result)
         log.write_text(
             f"PASS: {len(result.rows)} sections, CSV, XLSX and PNG generated.\n"
+            f"PASS: dual feed with {len(split_result.cooling_circuits)} independent circuits.\n"
             f"NumPy {numpy_version}, CPU baseline: {', '.join(__cpu_baseline__)}\n",
             encoding="utf-8",
         )

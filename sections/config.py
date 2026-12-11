@@ -57,7 +57,7 @@ def validate_config(config):
     operating = table("operating")
     _fields(operating, "operating", strings="fuel oxidizer",
             numbers="vacuum_thrust_n chamber_pressure_pa exit_pressure_pa", arrays="mixture_ratio_bounds",
-            optional_numbers="mixture_ratio")
+            optional_numbers="mixture_ratio", optional_booleans="use_directive_core")
     if "mixture_ratio" in operating and operating["mixture_ratio"] <= 0:
         raise ValueError("Фиксированное массовое отношение O/F должно быть больше нуля.")
     components = table("operating.custom_components", operating, required=False)
@@ -69,8 +69,6 @@ def validate_config(config):
         raise ValueError("Поле operating.mixture_ratio_bounds должно содержать два конечных числа.")
     core = table("operating.core", operating, required=False)
     if core is not None:
-        if "mixture_ratio" in operating:
-            raise ValueError("Для фиксированного O/F с расчётом ядра RocketCEA удали блок [operating.core].")
         _fields(core, "operating.core",
                 numbers="temperature_k mixture_ratio stoichiometric_ratio excess_oxidizer mass_flow_kg_s gamma")
 
@@ -112,7 +110,15 @@ def validate_config(config):
 
     inlet = table("cooling.inlet", cooling, required=False)
     if inlet is not None:
-        _fields(inlet, "cooling.inlet", strings="at", numbers="temperature_k pressure_pa")
+        _fields(inlet, "cooling.inlet", strings="at", numbers="temperature_k pressure_pa",
+                optional_booleans="dual_feed",
+                optional_numbers="chamber_flow_share second_temperature_k second_pressure_pa")
+        if inlet.get("dual_feed"):
+            if not 0 < inlet.get("chamber_flow_share", 0.3) < 1:
+                raise ValueError("В cooling.inlet.chamber_flow_share укажи долю расхода в камеру от 0 до 1.")
+            for key in ("second_temperature_k", "second_pressure_pa"):
+                if key in inlet and inlet[key] <= 0:
+                    raise ValueError(f"В cooling.inlet.{key} нужно положительное значение.")
     flow = table("cooling.flow", cooling, required=False)
     if flow is not None:
         _fields(flow, "cooling.flow", numbers="roughness_mm",
@@ -126,14 +132,25 @@ def validate_config(config):
     if thermal is not None:
         _fields(thermal, "cooling.thermal", numbers="wall_conductivity_w_m_k", optional_strings="convection_model",
                 optional_numbers="convection_inlet_integral")
+        if inlet and inlet.get("dual_feed") and layer is not None and thermal.get("convection_model") == "4.2":
+            raise ValueError("Для двойной подачи выбери формулу конвекции (4.4). "
+                             "Интегральная формула (4.2) требует общего профиля стенки для обоих контуров.")
         if layer is None:
             _fields(thermal, "cooling.thermal", numbers="gas_convection_w_m2_k gas_recovery_factor")
         else:
-            _fields(layer, "cooling.near_wall_layer", optional_numbers="b_coefficient",
-                    numbers="temperature_k cp_gas_j_kg_k cp_at_wall_j_kg_k gas_constant_j_kg_k viscosity_pa_s "
+            _fields(layer, "cooling.near_wall_layer", optional_numbers="b_coefficient cp_at_wall_j_kg_k",
+                    optional_booleans="equilibrium_wall_cp",
+                    numbers="temperature_k cp_gas_j_kg_k gas_constant_j_kg_k viscosity_pa_s "
                             "prandtl nonisobaric_factor mixture_ratio excess_oxidizer")
+            if not layer.get("equilibrium_wall_cp"):
+                _fields(layer, "cooling.near_wall_layer", numbers="cp_at_wall_j_kg_k")
     limits = table("cooling.limits", cooling, required=False)
     if limits is not None:
         _fields(limits, "cooling.limits",
-                numbers="coolant_max_k wall_gas_max_k wall_coolant_max_k pressure_loss_max_percent")
+                numbers="wall_gas_max_k wall_coolant_max_k pressure_loss_max_percent",
+                optional_numbers="coolant_max_k", optional_booleans="use_coolant_limit")
+        if limits.get("use_coolant_limit"):
+            value = limits.get("coolant_max_k")
+            if value is None or value <= 0:
+                raise ValueError("В cooling.limits.coolant_max_k задай положительный предел охладителя.")
     return config

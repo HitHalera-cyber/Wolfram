@@ -198,3 +198,35 @@ def add_coolant_inlet(rows, inlet):
         row["coolant_flow_order"] = order
         row["coolant_inlet_T_K"] = temperature if order == 1 else ""
         row["coolant_inlet_p_Pa"] = pressure if order == 1 else ""
+
+
+def coolant_paths(rows):
+    """Return each circuit in flow order, without connecting separate inlets."""
+    circuits = {}
+    for row in rows:
+        circuits.setdefault(row.get("coolant_circuit", ""), []).append(row)
+    return [sorted(path, key=lambda row: row["coolant_flow_order"]) for path in circuits.values()]
+
+
+def add_split_coolant_inlets(rows, inlet, split_x):
+    split = next((index for index, row in enumerate(rows) if row["x_m"] == split_x), None)
+    if split is None or not 0 < split < len(rows) - 1:
+        raise ValueError("Для двойной подачи нужна точка начала сужения внутри сетки.")
+    # Each side of the interface has its own wall and coolant state at the same x.
+    upstream_end = dict(rows[split], dx_to_next_m="", ds_to_next_m="", wall_area_to_next_m2="",
+                        cooling_section=rows[split - 1]["cooling_section"])
+    rows.insert(split, upstream_end)
+    second = {
+        "at": "головка",
+        "temperature_k": inlet.get("second_temperature_k", inlet["temperature_k"]),
+        "pressure_pa": inlet.get("second_pressure_pa", inlet["pressure_pa"]),
+    }
+    for name, path, supply in (
+        ("Камера", rows[:split + 1], dict(inlet, at="головка")),
+        ("Сужение и сопло", rows[split + 1:], second),
+    ):
+        add_coolant_inlet(path, supply)
+        for row in path:
+            row["coolant_circuit"] = name
+    for index, row in enumerate(rows, 1):
+        row["i"] = index

@@ -7,6 +7,8 @@ from openpyxl.chart import Reference, ScatterChart, Series
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
+from .cooling import coolant_paths
+
 
 def _write_sheet(book, title, headers, records):
     sheet = book.create_sheet(title)
@@ -35,14 +37,14 @@ def _write_sheet(book, title, headers, records):
     return sheet
 
 
-def _write_profiles(book, rows, flow, boundaries):
-    inlet_pressure = flow[0]["coolant_pressure_pa"]
+def _write_profiles(book, rows, paths, boundaries):
+    inlet_pressures = {row["i"]: path[0]["coolant_pressure_pa"] for path in paths for row in path}
     segments = {
         min(a["i"], b["i"]): (
             (a["x_m"] + b["x_m"]) / 2,
             a["coolant_friction_dp_to_next_pa"] / 1000,
         )
-        for a, b in zip(flow, flow[1:])
+        for path in paths for a, b in zip(path, path[1:])
     }
     sheet = _write_sheet(
         book, "Профили по тракту",
@@ -51,7 +53,7 @@ def _write_profiles(book, rows, flow, boundaries):
          "T охладителя, К", "q конвекции, МВт/м²", "q излучения, МВт/м²", "q суммарный, МВт/м²"),
         (
             (row["i"], row["x_m"], row["cooling_section"], row.get("wall_gas_side_T_K"),
-             (inlet_pressure - row["coolant_pressure_pa"]) / 1e6,
+             (inlet_pressures[row["i"]] - row["coolant_pressure_pa"]) / 1e6,
              *segments.get(row["i"], (None, None)), row.get("wall_coolant_side_T_K"),
              row.get("coolant_T_K"), *(
                  row[key] / 1e6 if key in row else None
@@ -80,27 +82,32 @@ def _write_profiles(book, rows, flow, boundaries):
 
     marker_row = len(rows) + 4
     for index, (title, units, x_column, series_columns) in enumerate(profiles):
-        count = len(segments) if x_column == 6 else len(rows)
-        if not count:
-            continue
         chart = ScatterChart()
         chart.title = title
         chart.x_axis.title = "x, м"
         chart.y_axis.title = units
         chart.width, chart.height = 24, 11
-        x_values = Reference(sheet, min_col=x_column, min_row=2, max_row=count + 1)
         values = []
-        for (name, y_column), color in zip(series_columns, ("22649A", "B54F20", "2C7A58")):
-            y_values = Reference(sheet, min_col=y_column, min_row=2, max_row=count + 1)
-            series = Series(y_values, x_values, title=name)
-            if x_column == 6:
-                series.marker.symbol = "circle"
-                series.marker.size = 3
-                series.graphicalProperties.line.noFill = True
-            else:
-                series.graphicalProperties.line.solidFill = color
-            chart.series.append(series)
-            values.extend(sheet.cell(row, y_column).value for row in range(2, count + 2))
+        for path in paths:
+            indices = [row["i"] for row in path if x_column != 6 or row["i"] in segments]
+            if not indices:
+                continue
+            start, end = min(indices) + 1, max(indices) + 1
+            x_values = Reference(sheet, min_col=x_column, min_row=start, max_row=end)
+            for (name, y_column), color in zip(series_columns, ("22649A", "B54F20", "2C7A58")):
+                y_values = Reference(sheet, min_col=y_column, min_row=start, max_row=end)
+                label = f"{name} · {path[0]['coolant_circuit']}" if len(paths) > 1 else name
+                series = Series(y_values, x_values, title=label)
+                if x_column == 6:
+                    series.marker.symbol = "circle"
+                    series.marker.size = 3
+                    series.graphicalProperties.line.noFill = True
+                else:
+                    series.graphicalProperties.line.solidFill = color
+                chart.series.append(series)
+                values.extend(sheet.cell(row, y_column).value for row in range(start, end + 1))
+        if not values:
+            continue
         low, high = min(values), max(values)
         if low == high:
             high += 1
@@ -146,7 +153,7 @@ def _variant_inputs(config, chamber, coolant_inlet):
     layer = cooling.get("near_wall_layer", {})
     limits = cooling.get("limits", {})
     radiation = config.get("radiation", {})
-    core_source = "Заданные параметры" if "core" in operating else "RocketCEA"
+    core_source = "RocketCEA" if chamber.section_flow is not None else "Заданные параметры"
     custom_details = []
     for role, label in (("fuel", "Горючее"), ("oxidizer", "Окислитель")):
         component = operating.get("custom_components", {}).get(operating[role])
@@ -178,7 +185,8 @@ def _variant_inputs(config, chamber, coolant_inlet):
             ("Коэффициент избытка окислителя", "α_ок,ст", "", layer.get("excess_oxidizer")),
             ("Температура торможения", "T_0г", "К", layer.get("temperature_k")),
             ("Теплоёмкость газа", "c_p,г", "Дж/(кг·К)", layer.get("cp_gas_j_kg_k")),
-            ("Теплоёмкость у стенки", "c_p,г.ст", "Дж/(кг·К)", layer.get("cp_at_wall_j_kg_k")),
+            ("Теплоёмкость у стенки", "c_p,г.ст", "Дж/(кг·К)",
+             "Равновесие газовой фазы RocketCEA" if layer.get("equilibrium_wall_cp") else layer.get("cp_at_wall_j_kg_k")),
             ("Газовая постоянная", "R_г", "Дж/(кг·К)", layer.get("gas_constant_j_kg_k")),
             ("Динамическая вязкость", "μ_г", "Па·с", layer.get("viscosity_pa_s")),
             ("Число Прандтля", "Pr", "", layer.get("prandtl")),
@@ -194,7 +202,7 @@ def _variant_inputs(config, chamber, coolant_inlet):
             ("Поперечный угол гофра", "γ_гоф", "°",
              cooling.get("corrugation_angle_deg") if passage == "corrugated" else None),
             ("Абсолютная шероховатость", "Δ", "мм", flow.get("roughness_mm")),
-            ("Место подачи", "", "", inlet.get("at")),
+            ("Место подачи", "", "", "Головка и начало сужения" if inlet.get("dual_feed") else inlet.get("at")),
             ("Температура подачи", "T_охл,вх", "К", inlet.get("temperature_k")),
             ("Давление подачи", "p_охл,вх", "МПа",
              inlet_pressure_pa / 1e6 if inlet_pressure_pa is not None else None),
@@ -207,7 +215,8 @@ def _variant_inputs(config, chamber, coolant_inlet):
             ("Координата конца перехода", "x", "м", radiation.get("head_transition_m")),
         )),
         ("Пределы", (
-            ("Температура охладителя", "T_охл.доп", "К", limits.get("coolant_max_k")),
+            ("Температура охладителя", "T_охл.доп", "К",
+             limits.get("coolant_max_k") if limits.get("use_coolant_limit") else None),
             ("Температура горячей стенки", "T_ст.г.доп", "К", limits.get("wall_gas_max_k")),
             ("Температура холодной стенки", "T_ст.охл.доп", "К", limits.get("wall_coolant_max_k")),
             ("Потери от давления в камере", "Δp_доп", "%", limits.get("pressure_loss_max_percent")),
@@ -221,12 +230,13 @@ def _variant_inputs(config, chamber, coolant_inlet):
 
 
 def write_cooling_workbook(path, rows, chamber_pressure_pa, *, checks=(), boundaries=(), method_notes=(),
-                           config=None, chamber=None):
+                           config=None, chamber=None, circuits=()):
     if "coolant_pressure_pa" not in rows[0]:
         raise ValueError("Для отчёта Excel нужен расчёт охладителя из блока cooling.flow.")
     book = Workbook()
     book.remove(book.active)
-    flow = sorted(rows, key=lambda row: row["coolant_flow_order"])
+    paths = coolant_paths(rows)
+    flow = paths[0]
     section_labels = ("Сечение", "x, м", "Зона")
     if config is not None and chamber is not None:
         inputs = _write_sheet(
@@ -274,6 +284,10 @@ def write_cooling_workbook(path, rows, chamber_pressure_pa, *, checks=(), bounda
             ("F/Fкр", "F_over_F_throat"), ("Δx, м", "dx_to_next_m"),
             ("Δs, м", "ds_to_next_m"), ("ΔF стенки, м²", "wall_area_to_next_m2"),
         )),
+        ("Газ по сечениям", (
+            ("k", "gamma"), ("Мах", "Mach"), ("T газа, К", "T_K"), ("p газа, Па", "p_Pa"),
+            ("ρ газа, кг/м³", "rho_kg_m3"), ("Скорость газа, м/с", "u_m_s"),
+        )),
         ("5.3 Лучистый поток", (("q излучения, Вт/м²", "radiative_heat_flux_W_m2"),)),
         ("5.4 Геометрия тракта", passage_columns),
     ):
@@ -315,15 +329,32 @@ def write_cooling_workbook(path, rows, chamber_pressure_pa, *, checks=(), bounda
             section_labels + ("S", "q конвекции, МВт/м²", "q излучения, МВт/м²",
                               "q суммарный, МВт/м²", "T охладителя, К",
                               "T стенки со стороны газа, К", "T стенки со стороны охладителя, К",
-                              "T средняя стенки, К"),
+                              "T средняя стенки, К", "c_p газа у стенки, Дж/(кг·К)"),
             (
                 (row["i"], row["x_m"], row["cooling_section"], row.get("convection_S"),
                  row["convective_heat_flux_W_m2"] / 1e6,
                  row["radiative_heat_flux_W_m2"] / 1e6 if "radiative_heat_flux_W_m2" in row else None,
                  row.get("total_heat_flux_W_m2", row["convective_heat_flux_W_m2"]) / 1e6, row["coolant_T_K"],
                  row["wall_gas_side_T_K"], row["wall_coolant_side_T_K"],
-                 (row["wall_gas_side_T_K"] + row["wall_coolant_side_T_K"]) / 2)
+                 (row["wall_gas_side_T_K"] + row["wall_coolant_side_T_K"]) / 2,
+                 row.get("near_wall_cp_at_wall_J_kg_K"))
                 for row in rows
+            ),
+        )
+
+    if circuits:
+        _write_sheet(
+            book, "Контуры охлаждения",
+            ("Контур", "Расход, кг/с", "T входа, К", "T выхода, К", "p входа, МПа", "p выхода, МПа",
+             "Потери на трение, МПа", "Потери от давления в камере, %", "Тепловая мощность, МВт"),
+            (
+                (circuit.name, circuit.mass_flow_kg_s,
+                 circuit.thermal.inlet_temperature_k if circuit.thermal else None,
+                 circuit.thermal.outlet_temperature_k if circuit.thermal else None,
+                 circuit.inlet_pressure_pa / 1e6, circuit.outlet_pressure_pa / 1e6,
+                 circuit.friction_loss_pa / 1e6, 100 * circuit.friction_loss_pa / chamber_pressure_pa,
+                 circuit.thermal.heat_w / 1e6 if circuit.thermal else None)
+                for circuit in circuits
             ),
         )
 
@@ -331,27 +362,29 @@ def write_cooling_workbook(path, rows, chamber_pressure_pa, *, checks=(), bounda
         book, "5.7 Потери давления",
         ("Отрезок по потоку", "Сечение входа", "Сечение выхода", "Re отрезка",
          "Относительная шероховатость", "Предельный Re", "Коэффициент трения ξ",
-         "Длина, м", "Потери на трение, кПа", "Давление на входе, МПа", "Давление на выходе, МПа"),
+         "Длина, м", "Потери на трение, кПа", "Давление на входе, МПа", "Давление на выходе, МПа")
+        + (("Контур",) if circuits else ()),
         (
             (a["coolant_flow_order"], a["i"], b["i"], a["coolant_segment_Re"],
              a["coolant_segment_relative_roughness"], a["coolant_segment_Re_limit"],
              a["coolant_segment_friction_factor"], min((a, b), key=lambda row: row["i"])["ds_to_next_m"],
              a["coolant_friction_dp_to_next_pa"] / 1000, a["coolant_pressure_pa"] / 1e6,
-             b["coolant_pressure_pa"] / 1e6)
-            for a, b in zip(flow, flow[1:])
+             b["coolant_pressure_pa"] / 1e6) + ((a["coolant_circuit"],) if circuits else ())
+            for path in paths for a, b in zip(path, path[1:])
         ),
     )
-    total_loss = flow[0]["coolant_pressure_pa"] - flow[-1]["coolant_pressure_pa"]
-    first = hydraulic.max_row + 2
-    for offset, (label, value) in enumerate((
-        ("Суммарные потери, МПа", total_loss / 1e6),
-        ("Потери от давления в камере, %", 100 * total_loss / chamber_pressure_pa),
-        ("Потери от давления подачи, %", 100 * total_loss / flow[0]["coolant_pressure_pa"]),
-    )):
-        row = first + offset
-        hydraulic.merge_cells(start_row=row, start_column=1, end_row=row, end_column=4)
-        hydraulic.cell(row, 1, label).font = Font(bold=True)
-        hydraulic.cell(row, 5, float(value)).number_format = "0.0000"
+    if not circuits:
+        total_loss = flow[0]["coolant_pressure_pa"] - flow[-1]["coolant_pressure_pa"]
+        first = hydraulic.max_row + 2
+        for offset, (label, value) in enumerate((
+            ("Суммарные потери, МПа", total_loss / 1e6),
+            ("Потери от давления в камере, %", 100 * total_loss / chamber_pressure_pa),
+            ("Потери от давления подачи, %", 100 * total_loss / flow[0]["coolant_pressure_pa"]),
+        )):
+            row = first + offset
+            hydraulic.merge_cells(start_row=row, start_column=1, end_row=row, end_column=4)
+            hydraulic.cell(row, 1, label).font = Font(bold=True)
+            hydraulic.cell(row, 5, float(value)).number_format = "0.0000"
     if checks:
         control = _write_sheet(
             book, "Контроль",
@@ -372,5 +405,5 @@ def write_cooling_workbook(path, rows, chamber_pressure_pa, *, checks=(), bounda
             cell.fill = PatternFill(
                 fill_type="solid", fgColor="FCE8E6" if check.first_exceeded is not None else "E3F3E9",
             )
-    _write_profiles(book, rows, flow, boundaries)
+    _write_profiles(book, rows, paths, boundaries)
     book.save(path)

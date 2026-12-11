@@ -50,7 +50,7 @@ def _print_result(result: CalculationResult):
             print(f"Гладкий кольцевой тракт. Секций охлаждения: {len(result.boundaries)}.")
         else:
             print(f"Секций охлаждения: {len(result.boundaries)}; рёбер в горле: {throat['rib_count']}")
-    if inlet is not None:
+    if inlet is not None and not result.cooling_circuits:
         direction = "к срезу" if inlet["at"] == "головка" else "к головке"
         print(f"Подача охладителя: {inlet['at']} → {direction}; "
               f"{inlet['temperature_k']:.2f} К, {inlet['pressure_pa'] / 1e6:.3f} МПа")
@@ -59,16 +59,26 @@ def _print_result(result: CalculationResult):
         print(f"Охладитель: {coolant.name}, расход {coolant.mass_flow_kg_s:.2f} кг/с")
         if coolant.uses_appendix_properties:
             print("Свойства охладителя: приложение А, по температуре и табличному давлению.")
-        print(f"Потери на трение: {coolant.friction_loss_pa / 1e6:.3f} МПа "
-              f"({100 * coolant.friction_loss_pa / chamber.pressure_pa:.2f}% от давления в камере, "
-              f"{100 * coolant.friction_loss_pa / inlet['pressure_pa']:.2f}% от давления подачи)")
+        for circuit in result.cooling_circuits:
+            temperatures = (f", T={circuit.thermal.inlet_temperature_k:.2f} → "
+                            f"{circuit.thermal.outlet_temperature_k:.2f} К" if circuit.thermal else "")
+            print(f"{circuit.name}: {circuit.mass_flow_kg_s:.2f} кг/с, "
+                  f"p={circuit.inlet_pressure_pa / 1e6:.3f} → {circuit.outlet_pressure_pa / 1e6:.3f} МПа"
+                  f"{temperatures}")
+        if not result.cooling_circuits:
+            print(f"Потери на трение: {coolant.friction_loss_pa / 1e6:.3f} МПа "
+                  f"({100 * coolant.friction_loss_pa / chamber.pressure_pa:.2f}% от давления в камере, "
+                  f"{100 * coolant.friction_loss_pa / inlet['pressure_pa']:.2f}% от давления подачи)")
         if result.coolant_supply_insufficient:
             print("Заданного давления подачи недостаточно для расчётного расхода.")
     if result.thermal is not None:
         thermal = result.thermal
         heating = "с излучением" if result.chamber_radiative_flux_w_m2 is not None else "от конвекции"
-        print(f"Пробный подогрев охладителя {heating}: {thermal.inlet_temperature_k:.2f} → "
-              f"{thermal.outlet_temperature_k:.2f} К, тепловая мощность {thermal.heat_w / 1e6:.3f} МВт")
+        if result.cooling_circuits:
+            print(f"Суммарная тепловая мощность {heating}: {thermal.heat_w / 1e6:.3f} МВт")
+        else:
+            print(f"Пробный подогрев охладителя {heating}: {thermal.inlet_temperature_k:.2f} → "
+                  f"{thermal.outlet_temperature_k:.2f} К, тепловая мощность {thermal.heat_w / 1e6:.3f} МВт")
         if rows[0].get("convection_B_extrapolated"):
             print(f"Коэффициент B: линейная экстраполяция рис. 4.4 для k={chamber.gamma:.4f}.")
     if result.head_note is not None:
