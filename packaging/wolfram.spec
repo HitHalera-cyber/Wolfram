@@ -33,7 +33,7 @@ if sys.platform == "win32":
     ]
 pyz = PYZ(analysis.pure)
 exe = EXE(
-    pyz, analysis.scripts, [], exclude_binaries=True, name="Wolfram",
+    pyz, analysis.scripts, [], exclude_binaries=True, name="Q.cold",
     console=False, upx=False,
 )
-app = COLLECT(exe, analysis.binaries, analysis.datas, name="Wolfram", upx=False)
+app = COLLECT(exe, analysis.binaries, analysis.datas, name="Q.cold", upx=False)

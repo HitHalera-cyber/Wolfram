@@ -1,14 +1,19 @@
 """Populate the original Word report in place, retaining its layout and MathType objects."""
 
+from copy import deepcopy
 from io import BytesIO
 from pathlib import Path
 import re
 from tempfile import NamedTemporaryFile
 from zipfile import ZipFile, ZIP_DEFLATED
 
+from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.oxml import OxmlElement, parse_xml
+from docx.shared import Cm, Pt
+from docx.text.paragraph import Paragraph
 from lxml import etree
 from matplotlib.figure import Figure
-from matplotlib.ticker import FormatStrFormatter, MaxNLocator
+from matplotlib.ticker import FuncFormatter, MaxNLocator
 from PIL import Image
 
 from .cooling import coolant_paths
@@ -119,7 +124,26 @@ def _fill_section_tables(tables, result, selected, throat, paths):
          r["coolant_effective_alpha_W_m2_K"] / r["coolant_alpha_W_m2_K"] if result.coolant else None)
         for r in selected
     ])
-    _fill_table(tables[6], 2, [(r["i"], r["x_m"], None) for r in selected])
+    temperatures = tables[6]
+    grid = temperatures.find(W + "tblGrid")
+    grid.append(deepcopy(grid[-1]))
+    for row_index, row in enumerate(temperatures.findall(W + "tr")):
+        cell = deepcopy(row.findall(W + "tc")[1])
+        for item in cell.iter():
+            for attr in tuple(item.attrib):
+                if etree.QName(attr).localname in {"paraId", "textId"}:
+                    del item.attrib[attr]
+        paragraph = cell.find(W + "p")
+        for child in list(paragraph):
+            if child.tag != W + "pPr":
+                paragraph.remove(child)
+        node = etree.SubElement(etree.SubElement(paragraph, W + "r"), W + "t")
+        node.text = ("T₀г", "К")[row_index] if row_index < 2 else ""
+        row.append(cell)
+    _fill_table(temperatures, 2, [
+        (r["i"], r["x_m"], r.get("wall_gas_side_T_K"), r.get("near_wall_layer_T_K"))
+        for r in selected
+    ])
     _fill_table(tables[7], 2, [
         (r["i"], r["x_m"], r.get("convection_S"), r.get("convective_heat_flux_W_m2"),
          r.get("total_heat_flux_W_m2", r.get("convective_heat_flux_W_m2")), r.get("coolant_T_K"),
@@ -210,15 +234,17 @@ def _fill_paragraphs(body, result, config, throat):
         coolant_temperature = f"Расчётная температура охладителя на выходе составляет {_value(outlet)} К."
     values = {
         "value_note": (
-            "Таблицы и графики заполнены по текущему варианту. Числовые подстановки в исходных "
-            "формулах MathType сохранены как примеры методики. Прочерк означает, что показатель не задан "
-            "или не выведен отдельным результатом."
+            "Таблицы, графики и расчётные значения после формул относятся к текущему варианту. "
+            "Числовые подстановки внутри исходных формул MathType иллюстрируют методику. "
+            "Прочерк означает, что показатель отсутствует в результатах выбранного режима."
         ),
         "coolant_temperature": coolant_temperature,
         "cold_wall_limit": "Допустимая температура огневой стенки со стороны охладителя составляет "
                            f"{_value(cooling.get('limits', {}).get('wall_coolant_max_k'))} К.",
-        "first_approximation": "В Wolfram в таблицу 8 выведены температуры из решения теплового баланса. "
-                               "Промежуточные значения для таблицы 7 отсутствуют.",
+        "first_approximation": (
+            "Температура T₀г задана для пристеночного газа. Температура огневой стенки "
+            "со стороны газа получена из стационарного теплового баланса Q.cold."
+        ),
         "passage": PASSAGE_NAMES.get(result.passage_type),
         "wall_choice": f"равной {_value(cooling.get('wall_mm'))} мм",
         "outer_wall_choice": "равной — мм",
@@ -258,6 +284,100 @@ def _fill_paragraphs(body, result, config, throat):
     for node in body.iter(W + "t"):
         if node.text and "{{" in node.text:
             node.text = SLOT.sub(lambda match: _value(values[match[1]]), node.text)
+    for position, title in (
+        (300, "Температура пристеночного газа и огневой стенки"),
+        (304, "Соотношение приведено для первого приближения по исходной методике. "),
+        (310, "Итоговый расчёт температуры огневой стенки"),
+        (314, "Результаты расчёта теплового баланса Q.cold представлены в таблице"),
+    ):
+        texts = body[position].iter(W + "t")
+        next(texts).text = title
+        if position in (300, 310):
+            for text in texts:
+                text.text = ""
+    next(n for n in body[306].iter(W + "t") if n.text and n.text.startswith(" – ")).text = (
+        " — Температура огневой стенки и пристеночного газа"
+    )
+
+
+def _add_equation_results(body, row, paths):
+    results = {
+        116: ("D/Dкр", row["D_over_D_throat"], ""),
+        118: ("F", row["F_m2"], "м²"),
+        120: ("F/Fкр", row["F_over_F_throat"], ""),
+        122: ("Δx", row["dx_to_next_m"], "м"),
+        125: ("ΔS", row["wall_area_to_next_m2"], "м²"),
+        139: ("D₀,₅h", row.get("coolant_mean_D_m"), "м"),
+        184: ("β", row["beta"], ""),
+        195: ("S", row.get("convection_S"), ""),
+        198: ("q конвекции", _scale(row.get("convective_heat_flux_W_m2"), 1e-6), "МВт/м²"),
+        303: ("T огневой стенки из теплового баланса", row.get("wall_gas_side_T_K"), "К"),
+        319: ("T стенки со стороны охладителя", row.get("wall_coolant_side_T_K"), "К"),
+    }
+    for position, (label, value, units) in reversed(results.items()):
+        if value in ("", None):
+            continue
+        equation = Paragraph(body[position], None)
+        equation.paragraph_format.keep_with_next = True
+        answer = OxmlElement("w:p")
+        equation._p.addnext(answer)
+        amount = f"{_value(value)} {units}".strip()
+        Paragraph(answer, None).add_run(
+            f"Для сечения {row['i']} получено {label} = {amount}."
+        )
+    if paths:
+        # Match the inlet-pressure equation by its order after the last table.
+        last_table = body.findall(W + "tbl")[-1]
+        equation = next(p for p in last_table.itersiblings(W + "p") if p.find(".//" + W + "object") is not None)
+        answers = ", ".join(
+            f"{path[0].get('coolant_circuit', 'Вход')} — {_value(path[0]['coolant_pressure_pa'] / 1e6)} МПа"
+            for path in paths
+        )
+        answer = OxmlElement("w:p")
+        equation.addnext(answer)
+        Paragraph(answer, None).add_run(f"В текущем варианте задано давление {answers}.")
+
+
+def _format_body(body):
+    figure_number = 0
+    for element in list(body.findall(W + "p")):
+        paragraph = Paragraph(element, None)
+        texts = list(element.iter(W + "t"))
+        text = "".join(node.text or "" for node in texts).strip()
+        properties = element.find(W + "pPr")
+        style = properties.find(W + "pStyle").get(W + "val") if (
+            properties is not None and properties.find(W + "pStyle") is not None
+        ) else None
+        is_caption = style == "a5" and text.startswith("Рисунок ")
+        is_figure = element.find(".//" + W + "drawing") is not None
+        is_equation = element.find(".//" + W + "object") is not None
+        if not (text or is_figure or is_equation or style) and all(
+            child.tag == W + "pPr" or (
+                child.tag == W + "r" and all(item.tag == W + "rPr" for item in child)
+            ) for child in element
+        ) and (properties is None or all(child.tag in {W + "rPr", W + "spacing"} for child in properties)):
+            body.remove(element)
+            continue
+        layout = paragraph.paragraph_format
+        layout.line_spacing = 1.5
+        layout.space_before = Pt(0)
+        layout.space_after = Pt(0)
+        if is_figure or is_caption:
+            paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            layout.left_indent = layout.right_indent = layout.first_line_indent = Pt(0)
+            layout.keep_with_next = is_figure
+            if is_caption:
+                figure_number += 1
+                field = element.find(W + "fldSimple")
+                field.find(".//" + W + "t").text = str(figure_number)
+                for node in texts:
+                    if node.text and node.text.startswith(" – "):
+                        node.text = node.text.replace(" – ", " — ", 1)
+        elif text and style is None and not is_equation:
+            paragraph.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+            layout.first_line_indent = Cm(1.25)
+        elif style in {"a", "1", "2", "a5"}:
+            layout.keep_with_next = True
 
 
 def _save_figure(figure):
@@ -294,12 +414,12 @@ def _scheme(result, config, throat, selected):
     return image.getvalue()
 
 
-def _profile(rows, paths, series, title, unit, dimensions):
+def _profile(rows, paths, series, title, unit, dimensions, *, scale=1):
     figure = Figure(figsize=dimensions, layout="constrained")
     axes = figure.add_subplot()
     for number, path in enumerate(paths or [rows]):
         for key, name, color in series:
-            points = [(row["i"], row[key]) for row in path if row.get(key) not in ("", None)]
+            points = [(row["x_m"], row[key] * scale) for row in path if row.get(key) not in ("", None)]
             if points:
                 x, y = zip(*points)
                 axes.plot(x, y, label=name if number == 0 else None, color=color,
@@ -310,9 +430,10 @@ def _profile(rows, paths, series, title, unit, dimensions):
         axes.set_ylim(bottom=min(0, axes.get_ylim()[0]))
     else:
         axes.text(0.5, 0.5, "—", transform=axes.transAxes, ha="center", va="center")
-    axes.set(title=title, xlabel="Номер сечения", ylabel=unit)
-    axes.xaxis.set_major_locator(MaxNLocator(nbins=12, integer=True))
-    axes.yaxis.set_major_formatter(FormatStrFormatter("%.0f"))
+    axes.set(title=title, xlabel="Осевая координата x, м", ylabel=unit)
+    axes.xaxis.set_major_locator(MaxNLocator(nbins=10))
+    for axis in (axes.xaxis, axes.yaxis):
+        axis.set_major_formatter(FuncFormatter(lambda value, _: f"{value:g}".replace(".", ",")))
     axes.spines[["top", "right"]].set_visible(False)
     axes.grid(color="#bfbfbf", linewidth=0.6)
     return _save_figure(figure)
@@ -328,8 +449,10 @@ def write_word_report(path, result, config):
     selected = _selected_sections(result, throat, paths)
     images = {
         48: _scheme(result, config, throat, selected),
-        141: _profile(rows, paths, HEAT, "Распределение тепловых потоков по длине сопла", "q, Вт/м²", (6.53, 3.94)),
-        188: _profile(rows, paths, HEAT[1:], "Распределение тепловых потоков по длине сопла", "q, Вт/м²", (5.86, 3.74)),
+        141: _profile(rows, paths, HEAT, "Распределение тепловых потоков по длине сопла",
+                      "q, МВт/м²", (6.53, 3.94), scale=1e-6),
+        188: _profile(rows, paths, HEAT[1:], "Распределение тепловых потоков по длине сопла",
+                      "q, МВт/м²", (5.86, 3.74), scale=1e-6),
         189: _profile(rows, paths, TEMPERATURE, "Распределение температур по длине сопла", "T, К", (5.92, 3.92)),
     }
     replacements = {f"word/media/image{index}.png": png for index, png in images.items()}
@@ -337,12 +460,14 @@ def write_word_report(path, result, config):
         temporary = Path(file.name)
     try:
         with ZipFile(TEMPLATE) as template, ZipFile(temporary, "w", compression=ZIP_DEFLATED) as report:
-            document = etree.fromstring(template.read(DOCUMENT_XML))
+            document = parse_xml(template.read(DOCUMENT_XML))
             body = document.find(W + "body")
             tables = body.findall(W + "tbl")
             _fill_inputs(tables, result, config, throat)
             _fill_section_tables(tables, result, selected, throat, paths)
             _fill_paragraphs(body, result, config, throat)
+            _add_equation_results(body, rows[0], paths)
+            _format_body(body)
             replacements[DOCUMENT_XML] = etree.tostring(
                 document, encoding="UTF-8", xml_declaration=True, standalone=True,
             )

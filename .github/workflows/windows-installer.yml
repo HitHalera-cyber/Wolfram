@@ -32,7 +32,7 @@ jobs:
         run: |
           python -m pip install --only-binary=:all: -c packaging/windows-constraints.txt -r requirements-desktop.txt "pyinstaller>=6.16,<7"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Package Wolfram
+      - name: Package Q.cold
         run: python -m PyInstaller --noconfirm --clean packaging/wolfram.spec
       - name: Build installer
         run: |
@@ -45,18 +45,18 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install and test the packaged app
         run: |
-          $installDir = Join-Path $env:RUNNER_TEMP "Wolfram smoke install"
-          $reportDir = Join-Path $env:RUNNER_TEMP "Wolfram smoke reports"
+          $installDir = Join-Path $env:RUNNER_TEMP "Q.cold smoke install"
+          $reportDir = Join-Path $env:RUNNER_TEMP "Q.cold smoke reports"
           $oldInternal = Join-Path $installDir "_internal"
           New-Item -ItemType Directory -Force $oldInternal | Out-Null
           Set-Content (Join-Path $oldInternal "old-runtime.txt") "Previous version"
-          $setup = (Get-ChildItem dist/installer/Wolfram-Setup-*-x64.exe | Select-Object -First 1).FullName
+          $setup = (Get-ChildItem dist/installer/Q.cold-Setup-*-x64.exe | Select-Object -First 1).FullName
           $installation = Start-Process $setup -Wait -PassThru -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS=desktopicon /DIR=`"$installDir`""
           if ($installation.ExitCode -ne 0) { throw "Installer exit code: $($installation.ExitCode)" }
-          $shortcut = Join-Path ([Environment]::GetFolderPath("DesktopDirectory")) "Wolfram.lnk"
+          $shortcut = Join-Path ([Environment]::GetFolderPath("DesktopDirectory")) "Q.cold.lnk"
           if (-not (Test-Path $shortcut)) { throw "Desktop shortcut was not created" }
           $shortcutTarget = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath
-          if ($shortcutTarget -ne (Join-Path $installDir "Wolfram.exe")) { throw "Desktop shortcut target is incorrect" }
+          if ($shortcutTarget -ne (Join-Path $installDir "Q.cold.exe")) { throw "Desktop shortcut target is incorrect" }
           if (Test-Path (Join-Path $oldInternal "old-runtime.txt")) { throw "Stale package files survived upgrade" }
           if (Get-ChildItem $oldInternal -File -Recurse | Where-Object { $_.Name -eq "ucrtbase.dll" -or $_.Name -like "api-ms-win-crt-*.dll" }) {
             throw "A copy of the build host UCRT was installed"
@@ -65,9 +65,9 @@ jobs:
           try {
             $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
             Remove-Item Env:PYTHONPATH, Env:PYTHONHOME -ErrorAction SilentlyContinue
-            $app = Start-Process (Join-Path $installDir "Wolfram.exe") -Wait -PassThru -ArgumentList "--self-test `"$reportDir`""
+            $app = Start-Process (Join-Path $installDir "Q.cold.exe") -Wait -PassThru -ArgumentList "--self-test `"$reportDir`""
             if (Test-Path "$reportDir/smoke-test.log") { Get-Content "$reportDir/smoke-test.log" }
-            if ($app.ExitCode -ne 0) { throw "Wolfram exit code: $($app.ExitCode)" }
+            if ($app.ExitCode -ne 0) { throw "Q.cold exit code: $($app.ExitCode)" }
             foreach ($name in @("sections_variant.csv", "cooling_report.xlsx", "cooling_report.docx", "mesh_profile.png")) {
               if (-not (Test-Path (Join-Path $reportDir $name))) { throw "Missing $name" }
             }
@@ -76,11 +76,11 @@ jobs:
           }
       - uses: actions/upload-artifact@v4
         with:
-          name: Wolfram-Windows-x64
-          path: dist/installer/Wolfram-Setup-*-x64.exe
+          name: Q.cold-Windows-x64
+          path: dist/installer/Q.cold-Setup-*-x64.exe
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
-          name: Wolfram-Word-example
-          path: ${{ runner.temp }}/Wolfram smoke reports/cooling_report.docx
+          name: Q.cold-Word-example
+          path: ${{ runner.temp }}/Q.cold smoke reports/cooling_report.docx
           if-no-files-found: error

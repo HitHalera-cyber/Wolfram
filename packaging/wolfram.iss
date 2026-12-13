@@ -1,7 +1,7 @@
-#define AppName "Wolfram"
-#define AppVersion "0.1.17"
+#define AppName "Q.cold"
+#define AppVersion "0.1.18"
 #ifndef AppFiles
-  #define AppFiles "..\dist\Wolfram"
+  #define AppFiles "..\dist\Q.cold"
 #endif
 #ifndef SetupOutput
   #define SetupOutput "..\dist\installer"
@@ -11,16 +11,16 @@
 AppId={{AA6976B1-34FB-45CF-BCFB-BAC6593184DB}
 AppName={#AppName}
 AppVersion={#AppVersion}
-DefaultDirName={localappdata}\Programs\Wolfram
-DefaultGroupName=Wolfram
+DefaultDirName={localappdata}\Programs\Q.cold
+DefaultGroupName=Q.cold
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 MinVersion=10.0
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir={#SetupOutput}
-OutputBaseFilename=Wolfram-Setup-{#AppVersion}-x64
-UninstallDisplayIcon={app}\Wolfram.exe
+OutputBaseFilename=Q.cold-Setup-{#AppVersion}-x64
+UninstallDisplayIcon={app}\Q.cold.exe
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -32,6 +32,9 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [InstallDelete]
 ; The frozen libraries belong to the application. User variants are stored outside this directory.
 Type: filesandordirs; Name: "{app}\_internal"
+Type: files; Name: "{app}\Wolfram.exe"
+Type: files; Name: "{autoprograms}\Wolfram.lnk"
+Type: files; Name: "{autodesktop}\Wolfram.lnk"
 
 [Files]
 Source: "{#AppFiles}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -40,8 +43,8 @@ Source: "{#AppFiles}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs c
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 
 [Icons]
-Name: "{autoprograms}\Wolfram"; Filename: "{app}\Wolfram.exe"
-Name: "{autodesktop}\Wolfram"; Filename: "{app}\Wolfram.exe"; Tasks: desktopicon
+Name: "{autoprograms}\Q.cold"; Filename: "{app}\Q.cold.exe"
+Name: "{autodesktop}\Q.cold"; Filename: "{app}\Q.cold.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\Wolfram.exe"; Description: "{cm:LaunchProgram,Wolfram}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\Q.cold.exe"; Description: "{cm:LaunchProgram,Q.cold}"; Flags: nowait postinstall skipifsilent

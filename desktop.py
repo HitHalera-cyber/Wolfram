@@ -1,4 +1,4 @@
-"""Desktop form for editing a Wolfram variant and running the calculation."""
+"""Desktop form for editing a Q.cold variant and running the calculation."""
 
 import argparse
 import copy
@@ -226,7 +226,7 @@ def run_desktop_calculation(config, *, output_dir, config_path):
 
 
 def write_calculation_error():
-    directory = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Wolfram"
+    directory = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Q.cold"
     path = directory / "calculation-error.log"
     try:
         directory.mkdir(parents=True, exist_ok=True)
@@ -291,7 +291,7 @@ class DesktopApp:
         self.word_export_path = None
         self.fields = {}
         self.form_tabs = []
-        root.title("Wolfram — охлаждение камеры")
+        root.title("Q.cold — охлаждение камеры")
         root.geometry("1100x760")
         root.minsize(890, 620)
         root.configure(background=BG)
@@ -331,7 +331,7 @@ class DesktopApp:
     def build_window(self):
         header = tk.Frame(self.root, background=INK, padx=26, pady=15)
         header.pack(fill="x")
-        tk.Label(header, text="Wolfram", font=(FONT, 23, "bold"), background=INK,
+        tk.Label(header, text="Q.cold", font=(FONT, 23, "bold"), background=INK,
                  foreground="white").pack(side="left")
         tk.Label(header, text="Расчёт наружного проточного охлаждения",
                  font=(FONT, 11), background=INK, foreground="#b8d3e6").pack(side="left", padx=18)
@@ -1058,11 +1058,14 @@ class DesktopApp:
 def startup_variant():
     if not getattr(sys, "frozen", False) or sys.platform != "win32":
         return DEFAULT_CONFIG
-    documents = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Wolfram" / "Variants"
+    # Retain the existing saved startup variant across the product rename.
+    local = Path(os.environ.get("LOCALAPPDATA") or Path.home())
+    documents = local / "Q.cold" / "Variants"
+    legacy = local / "Wolfram" / "Variants" / DEFAULT_CONFIG.name
     documents.mkdir(parents=True, exist_ok=True)
     path = documents / DEFAULT_CONFIG.name
     if not path.exists():
-        save_variant(load_variant(DEFAULT_CONFIG), path)
+        save_variant(load_variant(legacy if legacy.is_file() else DEFAULT_CONFIG), path)
     return path
 
 
@@ -1071,7 +1074,7 @@ def verify_packaged_app(directory):
     log = directory / "smoke-test.log"
     root = None
     try:
-        log.write_text("Starting Wolfram smoke test\n", encoding="utf-8")
+        log.write_text("Starting Q.cold smoke test\n", encoding="utf-8")
         root = tk.Tk()
         root.withdraw()
         source = directory / "variant.toml"
@@ -1106,6 +1109,19 @@ def verify_packaged_app(directory):
         report_tables = word_report.tables
         if len(report_tables) != 9 or not 2 < len(report_tables[1].rows) <= 13:
             raise RuntimeError("The original Word tables or shortened section list were lost.")
+        temperature_rows = report_tables[6].rows[2:]
+        if not temperature_rows or any(
+            not all(cell.text and cell.text != "—" for cell in row.cells[2:]) for row in temperature_rows
+        ):
+            raise RuntimeError("The Word report omitted the wall or near-wall gas temperature.")
+        figure_captions = [
+            text for paragraph in word_report.paragraphs
+            if (text := "".join(paragraph._p.xpath(".//w:t/text()"))).startswith("Рисунок ")
+        ]
+        if len(figure_captions) != 4 or any(
+            not text.startswith(f"Рисунок {number} — ") for number, text in enumerate(figure_captions, 1)
+        ):
+            raise RuntimeError("The Word report omitted a numbered figure caption.")
         section_numbers = {int(row.cells[0].text) for row in report_tables[1].rows[2:]}
         throat = min(result.rows, key=lambda row: row["D_m"])
         if not {result.rows[0]["i"], throat["i"], result.rows[-1]["i"]} <= section_numbers:
