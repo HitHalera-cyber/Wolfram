@@ -2,10 +2,11 @@
 
 from io import BytesIO
 from numbers import Integral, Real
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
-from docx.opc.constants import RELATIONSHIP_TYPE
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt
@@ -17,29 +18,10 @@ from .mesh_plot import build_mesh_figure
 from .passage_plot import build_passage_figure
 
 
-def _document(template):
-    document = Document(template)
-    if template is not None:
-        # Keep the Word template's styles, theme and final page settings.
-        document._element.body.clear_content()
-        body_assets = {RELATIONSHIP_TYPE.IMAGE, RELATIONSHIP_TYPE.CHART, RELATIONSHIP_TYPE.HYPERLINK,
-                       RELATIONSHIP_TYPE.OLE_OBJECT, RELATIONSHIP_TYPE.PACKAGE}
-        for key, relationship in tuple(document.part.rels.items()):
-            if relationship.reltype in body_assets:
-                document.part.drop_rel(key)
-    else:
-        section = document.sections[0]
-        section.page_width = Cm(21)
-        section.page_height = Cm(29.7)
-        section.left_margin = Cm(2.5)
-        section.right_margin = Cm(1.5)
-        normal = document.styles["Normal"]
-        normal.font.name = "Times New Roman"
-        normal.font.size = Pt(11)
-        normal.paragraph_format.space_after = Pt(5)
+def _document():
+    document = Document(Path(__file__).with_name("word_template.docx"))
     document.add_heading("Содержание", level=0)
     return document, document.add_page_break()
-
 
 
 def _value(value):
@@ -154,8 +136,11 @@ def _profile(paths, series, unit):
     return figure
 
 
-def write_word_report(path, result, config, notes, *, template=None):
-    report = _Report(*_document(template))
+def write_word_report(path, result, config):
+    path = Path(path)
+    if path.suffix.lower() != ".docx":
+        raise ValueError("Для отчёта Word укажи имя файла с расширением .docx.")
+    report = _Report(*_document())
     rows = result.rows
     throat = min(rows, key=lambda row: row["D_m"])
     paths = coolant_paths(rows) if result.coolant else [rows]
@@ -276,9 +261,16 @@ def write_word_report(path, result, config, notes, *, template=None):
     report.paragraph("Учебный отчёт «DZ_otchet» использован для структуры документа. "
                      "Числа в таблицах относятся к текущему варианту Wolfram.")
     report.heading("Приложение. Методика и результаты по всем сечениям")
-    for title, description in notes:
+    for title, description in result.method_notes:
         report.paragraph(f"{title} — {description}")
     columns = (("D, м", "D_m", 1), ("p газа, МПа", "p_Pa", 1e-6),
                ("p охладителя, МПа", "coolant_pressure_pa", 1e-6))
     sections("Полная таблица сечений", columns + (temperatures if result.thermal else ()), rows)
-    report.document.save(path)
+    with NamedTemporaryFile(dir=path.parent, suffix=".docx", delete=False) as file:
+        temporary = Path(file.name)
+    try:
+        report.document.save(temporary)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return path

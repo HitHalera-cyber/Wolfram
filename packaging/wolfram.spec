@@ -14,7 +14,7 @@ datas.extend(collect_data_files(
     includes=["_version.py", "f.inp", "f.out", "temp.dat", "thermo.lib", "trans.lib"],
 ))
 
-datas.extend(collect_data_files("docx", includes=["templates/*", "templates/**/*"]))
+datas.append((str(root / "sections" / "word_template.docx"), "sections"))
 
 analysis = Analysis(
     [str(root / "desktop.py")],

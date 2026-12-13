@@ -192,8 +192,6 @@ FORM = (
         ("Имена отчётов", "files", (
             Field("output", "Таблица сечений · CSV", str),
             Field("excel_report", "Отчёт · XLSX", str, required=False),
-            Field("word_report", "Отчёт · DOCX", str, required=False),
-            Field("word_template", "Шаблон Word · DOCX", str, required=False),
             Field("mesh_plot", "График сетки · PNG", str, required=False),
         )),
     )),
@@ -222,7 +220,9 @@ def run_desktop_calculation(config, *, output_dir, config_path):
     # Load the native calculation libraries only after the window can report failures.
     from calculation import run_calculation
 
-    return run_calculation(config, output_dir=output_dir, config_path=config_path)
+    files = dict(config["files"])
+    files.pop("word_report", None)
+    return run_calculation(dict(config, files=files), output_dir=output_dir, config_path=config_path)
 
 
 def write_calculation_error():
@@ -288,6 +288,7 @@ class DesktopApp:
         self.result = None
         self.result_cards = {}
         self.report_buttons = {}
+        self.word_export_path = None
         self.fields = {}
         self.form_tabs = []
         root.title("Wolfram — охлаждение камеры")
@@ -411,6 +412,9 @@ class DesktopApp:
         self.checks.pack(fill="both", expand=True)
         actions = ttk.Frame(self.results, padding=(0, 12, 0, 0))
         actions.pack(fill="x")
+        self.create_word_button = ttk.Button(actions, text="Создать отчёт Word…", state="disabled",
+                                             command=self.create_word_report)
+        self.create_word_button.pack(side="left", padx=(0, 8))
         for key, label in (("excel_path", "Открыть Excel"), ("word_path", "Открыть Word"), ("csv_path", "Открыть CSV"),
                            ("mesh_plot_path", "Открыть график сетки")):
             button = ttk.Button(actions, text=label, state="disabled", command=lambda name=key: self.open_report(name))
@@ -490,10 +494,6 @@ class DesktopApp:
                     self.busy_buttons.append(button)
                     self.passage_frame = ttk.Frame(group)
                     self.passage_frame.grid(row=len(fields) + 1, columnspan=2, sticky="ew")
-                if path == "files":
-                    template_button = ttk.Button(group, text="Выбрать шаблон Word…", command=self.choose_word_template)
-                    template_button.grid(row=len(fields), columnspan=2, sticky="w", pady=(8, 0))
-                    self.busy_buttons.append(template_button)
                 if path == "operating":
                     buttons = ttk.Frame(group)
                     buttons.grid(row=len(fields), columnspan=2, sticky="w", pady=(8, 0))
@@ -880,15 +880,6 @@ class DesktopApp:
         if folder:
             self.folder.set(folder)
 
-    def choose_word_template(self):
-        filename = filedialog.askopenfilename(parent=self.root, title="Шаблон отчёта Word",
-                                             filetypes=[("Документы Word", "*.docx")])
-        if filename:
-            self.fields["files.word_template"][1].set(filename)
-            report = self.fields["files.word_report"][1]
-            if not report.get().strip():
-                report.set("cooling_report.docx")
-
     def start_geometry_preview(self):
         try:
             config = self.draft().unwrap()
@@ -924,6 +915,7 @@ class DesktopApp:
         self.root.after(70, self.poll_calculation)
 
     def set_running(self, running):
+        self.create_word_button.configure(state="normal" if not running and self.result is not None else "disabled")
         for button in (self.run_button, self.open_button, self.save_button, self.edit_button, *self.busy_buttons):
             button.configure(state="disabled" if running else "normal")
 
@@ -946,6 +938,7 @@ class DesktopApp:
         if self.preview_job:
             self.status.set(result.chamber.nozzle_note or f"Геометрия построена · {len(result.rows)} сечений")
             return
+        self.result_config = self.geometry_config
         self.show_results(result)
         if result.coolant_supply_insufficient:
             self.status.set("Давления подачи недостаточно для заданного расхода охладителя.")
@@ -955,6 +948,8 @@ class DesktopApp:
 
     def clear_results(self):
         self.result = None
+        self.word_export_path = None
+        self.create_word_button.configure(state="disabled")
         self.outlet_caption.configure(text="Охладитель на выходе")
         self.circuit_lines.pack_forget()
         self.checks.delete(*self.checks.get_children())
@@ -994,11 +989,45 @@ class DesktopApp:
                 check.name, f"{check.maximum:.2f} {check.unit}", f"{check.limit:g} {check.unit}",
                 check.maximum_section["i"], "Предел нарушен" if warning else "В пределах",
             ), tags=("warn",) if warning else ())
+        self.create_word_button.configure(state="normal")
         for name, button in self.report_buttons.items():
-            button.configure(state="normal" if getattr(result, name) else "disabled")
+            path = self.word_export_path if name == "word_path" else getattr(result, name)
+            button.configure(state="normal" if path else "disabled")
+
+    def create_word_report(self, path=None):
+        if self.result is None:
+            return
+        if path is None:
+            filename = filedialog.asksaveasfilename(
+                parent=self.root, title="Сохранить отчёт Word",
+                initialdir=self.result.csv_path.parent, initialfile="cooling_report.docx",
+                defaultextension=".docx", filetypes=[("Документы Word", "*.docx")],
+            )
+            if not filename:
+                return
+            path = Path(filename)
+        from sections.word_report import write_word_report
+
+        self.set_running(True)
+        self.status.set("Формируется отчёт Word…")
+        self.word_job = self.executor.submit(write_word_report, path, self.result, self.result_config)
+        self.root.after(70, self.poll_word_report)
+
+    def poll_word_report(self):
+        if not self.word_job.done():
+            self.root.after(70, self.poll_word_report)
+            return
+        self.set_running(False)
+        try:
+            self.word_export_path = self.word_job.result()
+        except Exception as error:
+            self.show_error(error)
+            return
+        self.report_buttons["word_path"].configure(state="normal")
+        self.status.set(f"Отчёт Word сохранён · {self.word_export_path}")
 
     def open_report(self, name):
-        path = getattr(self.result, name)
+        path = self.word_export_path if name == "word_path" else getattr(self.result, name)
         try:
             if sys.platform == "win32":
                 os.startfile(path)
@@ -1051,7 +1080,6 @@ def verify_packaged_app(directory):
         app.fields[WALL_CP_FLAG][1].set(True)
         if "operating.use_directive_core" in app.fields:
             app.fields["operating.use_directive_core"][3].invoke()
-        app.fields["files.word_report"][1].set("cooling_report.docx")
         app.geometry_config = app.draft().unwrap()
         result = run_desktop_calculation(app.geometry_config, output_dir=directory, config_path=source)
         wall_cp = {row["near_wall_cp_at_wall_J_kg_K"] for row in result.rows}
@@ -1060,13 +1088,22 @@ def verify_packaged_app(directory):
         app.show_geometry(result)
         if app.passage_canvas is None:
             raise RuntimeError("The cooling passage diagram was not constructed.")
+        app.result_config = app.geometry_config
         app.show_results(result)
+        word_path = directory / "cooling_report.docx"
+        if result.word_path is not None:
+            raise RuntimeError("The desktop calculation exported Word before the export command.")
+        app.create_word_report(word_path)
+        app.word_job.result(timeout=90)
+        app.poll_word_report()
+        if app.word_export_path != word_path:
+            raise RuntimeError("The Word report could not be exported from the results.")
         from numpy import __version__ as numpy_version
         from numpy._core._multiarray_umath import __cpu_baseline__
 
         if sys.platform == "win32" and set(__cpu_baseline__) - {"SSE", "SSE2", "SSE3"}:
             raise RuntimeError(f"NumPy requires a newer CPU baseline: {__cpu_baseline__}")
-        for report in (result.csv_path, result.excel_path, result.mesh_plot_path, result.word_path):
+        for report in (result.csv_path, result.excel_path, result.mesh_plot_path, word_path):
             if report is None or not report.is_file() or report.stat().st_size == 0:
                 raise RuntimeError(f"Missing report: {report}")
         if result.thermal is None or len(result.checks) != 4:

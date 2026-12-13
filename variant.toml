@@ -69,9 +69,8 @@ throat_layers = 12
 # Путь отсчитывается от папки этого конфига.
 output = "sections_variant.csv"
 excel_report = "cooling_report.xlsx"
-word_report = "cooling_report.docx"
-# Необязательно: путь к шаблону оформления Word.
-# word_template = "DZ_otchet.docx"
+# В настольной версии отчёт Word создаётся на вкладке «Результаты».
+# Для экспорта при запуске main.py: word_report = "cooling_report.docx"
 mesh_plot = "mesh_profile.png"
 
 [cooling]

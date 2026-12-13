@@ -53,7 +53,7 @@ def validate_config(config):
             raise ValueError(f"В конфигурации [{name}] должен быть таблицей TOML.")
         return value
 
-    _fields(table("files"), "files", strings="output", optional_strings="excel_report mesh_plot word_report word_template")
+    _fields(table("files"), "files", strings="output", optional_strings="excel_report mesh_plot word_report")
     operating = table("operating")
     _fields(operating, "operating", strings="fuel oxidizer",
             numbers="vacuum_thrust_n chamber_pressure_pa exit_pressure_pa", arrays="mixture_ratio_bounds",
