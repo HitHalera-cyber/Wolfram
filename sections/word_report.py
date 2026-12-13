@@ -49,7 +49,7 @@ def _scale(value, factor):
     return value * factor if value not in ("", None) else None
 
 
-def _fill_table(table, first, records, value_columns=None):
+def _fill_table(table, first, records, value_columns=None, *, decimals=None):
     rows = table.findall(W + "tr")[first:]
     for row, record in zip(rows, records, strict=False):
         cells = row.findall(W + "tc")
@@ -59,7 +59,10 @@ def _fill_table(table, first, records, value_columns=None):
             texts = list(paragraph.iter(W + "t"))
             if not texts:
                 texts = [etree.SubElement(etree.SubElement(paragraph, W + "r"), W + "t")]
-            texts[0].text = _value(value)
+            if decimals is not None and isinstance(value, float):
+                texts[0].text = f"{value:.{decimals}f}".rstrip("0").rstrip(".").replace(".", ",")
+            else:
+                texts[0].text = _value(value)
     for row in rows[len(records):]:
         table.remove(row)
 
@@ -92,7 +95,7 @@ def _fill_section_tables(tables, result, selected, throat, paths):
          r["dx_to_next_m"], r["ds_to_next_m"], r["wall_area_to_next_m2"],
          r["i"] if r["ds_to_next_m"] not in ("", None) else None)
         for r in selected
-    ])
+    ], decimals=5)
     _fill_table(tables[3], 2, [
         (r["i"], r.get("rib_count"), _scale(r.get("rib_pitch_m"), 1000),
          _scale(r.get("rib_pitch_m"), 1000), r.get("coolant_flow_area_m2"),
