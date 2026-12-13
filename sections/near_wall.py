@@ -30,7 +30,7 @@ def load_b_curve(gamma):
     return coefficient
 
 
-def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity, *, wall_cp=None):
+def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity, *, wall_cp=None, core_wall_cp=None):
     temperature, cp_gas, gas_constant, viscosity, prandtl, nonisobaric, conductivity = (
         layer["temperature_k"], layer["cp_gas_j_kg_k"],
         layer["gas_constant_j_kg_k"], layer["viscosity_pa_s"], layer["prandtl"],
@@ -67,7 +67,9 @@ def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity, *, w
         weight = fraction**2 * (3 - 2 * fraction)
         local_temperature = (1 - weight) * temperature + weight * row["T_K"]
         row["near_wall_layer_T_K"] = local_temperature
-        gas_factors[row["i"]] = 2.065 * viscosity**0.15 / (gas_constant * local_temperature)**0.425
+        gas_factors[row["i"]] = (
+            2.065 * viscosity**0.15 / (gas_constant * local_temperature)**0.425, weight,
+        )
 
     model = mode.get("convection_model", "4.4")
     if model not in ("4.2", "4.4"):
@@ -89,9 +91,17 @@ def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity, *, w
     def evaluate(row, wall_temperature):
         relative_wall_temperature = wall_temperature / chamber.temperature_k
         b = b_curve(relative_wall_temperature) if b_curve is not None else constant_b
-        cp_at_wall = wall_cp(wall_temperature)
+        s_factor, core_weight = gas_factors[row["i"]]
+        if core_wall_cp is None or core_weight == 0:
+            cp_at_wall = wall_cp(wall_temperature)
+        elif core_weight == 1:
+            cp_at_wall = core_wall_cp(wall_temperature)
+        else:
+            cp_at_wall = (
+                (1 - core_weight) * wall_cp(wall_temperature) + core_weight * core_wall_cp(wall_temperature)
+            )
         cp_mean = (cp_gas + cp_at_wall) / 2
-        s_per_kelvin = gas_factors[row["i"]] * cp_mean / (
+        s_per_kelvin = s_factor * cp_mean / (
             (1 + relative_wall_temperature)**0.595 * (3 + relative_wall_temperature)**0.15
         )
         delta_temperature = row["near_wall_layer_T_K"] - wall_temperature

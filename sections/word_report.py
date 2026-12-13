@@ -191,7 +191,7 @@ def _fill_inputs(tables, result, config, throat):
     wall_cp = _scale(layer.get("cp_at_wall_j_kg_k"), 1e-3)
     if layer.get("equilibrium_wall_cp"):
         values = [r["near_wall_cp_at_wall_J_kg_K"] / 1000 for r in result.rows
-                  if "near_wall_cp_at_wall_J_kg_K" in r]
+                  if r["zone"] == "цилиндрическая часть" and "near_wall_cp_at_wall_J_kg_K" in r]
         wall_cp = f"{_value(min(values))}–{_value(max(values))}" if values else None
     values = (
         operating.get("engine_type"), operating["oxidizer"], operating["fuel"],
