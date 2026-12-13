@@ -1098,6 +1098,15 @@ def verify_packaged_app(directory):
         app.poll_word_report()
         if app.word_export_path != word_path:
             raise RuntimeError("The Word report could not be exported from the results.")
+        from docx import Document
+
+        report_tables = Document(word_path).tables
+        if len(report_tables) != 9 or not 2 < len(report_tables[1].rows) <= 13:
+            raise RuntimeError("The original Word tables or shortened section list were lost.")
+        section_numbers = {int(row.cells[0].text) for row in report_tables[1].rows[2:]}
+        throat = min(result.rows, key=lambda row: row["D_m"])
+        if not {result.rows[0]["i"], throat["i"], result.rows[-1]["i"]} <= section_numbers:
+            raise RuntimeError("The Word report did not include both ends and the throat.")
         from numpy import __version__ as numpy_version
         from numpy._core._multiarray_umath import __cpu_baseline__
 

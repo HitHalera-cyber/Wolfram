@@ -1,275 +1,350 @@
-"""Write an editable calculation report in the structure of the coursework template."""
+"""Populate the original Word report in place, retaining its layout and MathType objects."""
 
 from io import BytesIO
-from numbers import Integral, Real
 from pathlib import Path
+import re
 from tempfile import NamedTemporaryFile
+from zipfile import ZipFile, ZIP_DEFLATED
 
-from docx import Document
-from docx.enum.text import WD_ALIGN_PARAGRAPH
-from docx.oxml import OxmlElement
-from docx.oxml.ns import qn
-from docx.shared import Cm, Pt
+from lxml import etree
 from matplotlib.figure import Figure
+from matplotlib.ticker import FormatStrFormatter, MaxNLocator
+from PIL import Image
 
 from .cooling import coolant_paths
-from .excel_report import variant_inputs
 from .mesh_plot import build_mesh_figure
 from .passage_plot import build_passage_figure
 
 
-def _document():
-    document = Document(Path(__file__).with_name("word_template.docx"))
-    document.add_heading("Содержание", level=0)
-    return document, document.add_page_break()
+TEMPLATE = Path(__file__).with_name("word_template.docx")
+DOCUMENT_XML = "word/document.xml"
+W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+SLOT = re.compile(r"\{\{([a-z_]+)\}\}")
+PASSAGE_NAMES = {
+    "rectangular": "прямоугольные рёбра",
+    "corrugated": "гофрированная проставка",
+    "annular": "гладкий кольцевой тракт",
+}
+HEAT = (
+    ("radiative_heat_flux_W_m2", "qл", "#5b9bd5"),
+    ("convective_heat_flux_W_m2", "q", "#ed7d31"),
+    ("total_heat_flux_W_m2", "qΣ", "#a5a5a5"),
+)
+TEMPERATURE = (
+    ("coolant_T_K", "T(охл)", "#5b9bd5"),
+    ("wall_gas_side_T_K", "T(ст, г)", "#ed7d31"),
+    ("wall_coolant_side_T_K", "T(ст, охл)", "#a5a5a5"),
+)
 
 
 def _value(value):
-    if value is None:
+    if value in ("", None):
         return "—"
-    if isinstance(value, Integral):
-        return str(value)
-    if isinstance(value, Real):
-        return f"{value:.6g}".replace(".", ",")
+    if isinstance(value, float):
+        return f"{value:.5g}".replace(".", ",")
     return str(value)
 
 
-class _Report:
-    def __init__(self, document, contents_end):
-        self.document = document
-        self.contents_end = contents_end
-        self.heading_count = 0
-        self.table_number = 0
-        self.figure_number = 0
-
-    def heading(self, text, level=1):
-        heading = self.document.add_heading(text, level=level)
-        # Some templates carry list numbering in Heading 1/2. Our text already includes it.
-        heading._p.get_or_add_pPr().get_or_add_numPr().get_or_add_numId().val = 0
-        self.heading_count += 1
-        identifier = str(self.heading_count)
-        anchor = f"WolframSection{identifier}"
-        start = OxmlElement("w:bookmarkStart")
-        start.set(qn("w:id"), identifier)
-        start.set(qn("w:name"), anchor)
-        heading._p[0].addnext(start)
-        end = OxmlElement("w:bookmarkEnd")
-        end.set(qn("w:id"), identifier)
-        heading._p.append(end)
-
-        entry = self.contents_end.insert_paragraph_before()
-        entry.paragraph_format.left_indent = Cm(0.6 if level == 2 else 0)
-        entry.paragraph_format.first_line_indent = Cm(0)
-        entry.paragraph_format.space_after = Pt(3)
-        link = OxmlElement("w:hyperlink")
-        link.set(qn("w:anchor"), anchor)
-        entry._p.append(link)
-        link.append(entry.add_run(text)._r)
-
-    def paragraph(self, text):
-        self.document.add_paragraph(text)
-
-    def table(self, title, headers, records):
-        self.table_number += 1
-        self.document.add_paragraph(f"Таблица {self.table_number} – {title}", style="Caption")
-        table = self.document.add_table(rows=1, cols=len(headers))
-        table.style = "Table Grid"
-        table.autofit = False
-        section = self.document.sections[-1]
-        width = section.page_width - section.left_margin - section.right_margin
-        weights = (1.15, 2.5, 0.9, 0.95, 1.15) if headers[:2] == ("Раздел", "Параметр") else (1,) * len(headers)
-        for column, weight in zip(table.columns, weights):
-            column.width = int(width * weight / sum(weights))
-        header = table.rows[0]
-        header._tr.get_or_add_trPr().append(OxmlElement("w:tblHeader"))
-        for cell, label in zip(header.cells, headers):
-            cell.text = label
-            for run in cell.paragraphs[0].runs:
-                run.bold = True
-        for record in records:
-            for cell, value in zip(table.add_row().cells, record):
-                cell.text = _value(value)
-        for row in table.rows:
-            row._tr.get_or_add_trPr().append(OxmlElement("w:cantSplit"))
-            for column, cell in zip(table.columns, row.cells):
-                cell.width = column.width
-                paragraph = cell.paragraphs[0]
-                layout = paragraph.paragraph_format
-                layout.left_indent = layout.right_indent = layout.first_line_indent = Cm(0)
-                layout.space_before = Pt(0)
-                layout.space_after = Pt(2)
-                layout.line_spacing = 1.0
-                paragraph.alignment = WD_ALIGN_PARAGRAPH.LEFT
-                for run in paragraph.runs:
-                    run.font.size = Pt(9.5)
-
-    def figure(self, title, figure):
-        self.figure_number += 1
-        data = BytesIO()
-        figure.savefig(data, format="png", dpi=165, facecolor="white")
-        data.seek(0)
-        section = self.document.sections[-1]
-        width = section.page_width - section.left_margin - section.right_margin
-        picture = self.document.add_paragraph()
-        picture.paragraph_format.keep_with_next = True
-        picture.add_run().add_picture(data, width=int(width * 0.96))
-        caption = self.document.add_paragraph(f"Рисунок {self.figure_number} – {title}", style="Caption")
-        for paragraph in (picture, caption):
-            paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
-            layout = paragraph.paragraph_format
-            layout.left_indent = layout.right_indent = layout.first_line_indent = Cm(0)
+def _scale(value, factor):
+    return value * factor if value not in ("", None) else None
 
 
-def _profile(paths, series, unit):
-    figure = Figure(figsize=(7.1, 3.25), layout="constrained")
-    axes = figure.add_subplot()
+def _fill_table(table, first, records, value_columns=None):
+    rows = table.findall(W + "tr")[first:]
+    for row, record in zip(rows, records, strict=False):
+        cells = row.findall(W + "tc")
+        columns = range(len(cells)) if value_columns is None else value_columns
+        for column, value in zip(columns, record, strict=True):
+            paragraph = cells[column].find(W + "p")
+            texts = list(paragraph.iter(W + "t"))
+            if not texts:
+                texts = [etree.SubElement(etree.SubElement(paragraph, W + "r"), W + "t")]
+            texts[0].text = _value(value)
+    for row in rows[len(records):]:
+        table.remove(row)
+
+
+def _selected_sections(result, throat, paths):
+    rows = result.rows
+    chosen = {rows[0]["i"], throat["i"], rows[-1]["i"]}
+    chosen.update(row["i"] for path in paths for row in (path[0], path[-1]))
+    chosen.update(check.maximum_section["i"] for check in result.checks)
+    if result.critical_check is not None:
+        chosen.add(result.critical_check.maximum_section["i"])
+    for key in ("total_heat_flux_W_m2", "convective_heat_flux_W_m2"):
+        if key in rows[0]:
+            chosen.add(max(rows, key=lambda row: row[key])["i"])
+            break
+    anchors = [x for x, _ in result.boundaries] + [
+        rows[0]["x_m"] + (rows[-1]["x_m"] - rows[0]["x_m"]) * part
+        for part in (0.25, 0.5, 0.75)
+    ]
+    for x in anchors:
+        if len(chosen) >= 9:
+            break
+        chosen.add(min(rows, key=lambda row: abs(row["x_m"] - x))["i"])
+    return [row for row in rows if row["i"] in chosen]
+
+
+def _fill_section_tables(tables, result, selected, throat, paths):
+    _fill_table(tables[1], 2, [
+        (r["i"], r["x_m"], r["D_m"], r["D_over_D_throat"], r["F_m2"], r["F_over_F_throat"],
+         r["dx_to_next_m"], r["ds_to_next_m"], r["wall_area_to_next_m2"],
+         r["i"] if r["ds_to_next_m"] not in ("", None) else None)
+        for r in selected
+    ])
+    _fill_table(tables[3], 2, [
+        (r["i"], r.get("rib_count"), _scale(r.get("rib_pitch_m"), 1000),
+         _scale(r.get("rib_pitch_m"), 1000), r.get("coolant_flow_area_m2"),
+         _scale(r.get("coolant_hydraulic_D_m"), 1000), r.get("coolant_mean_D_m"),
+         r["rib_count"] // throat["rib_count"] if "rib_count" in r else None)
+        for r in selected
+    ])
+    _fill_table(tables[4], 2, [
+        (r["i"], r["x_m"], None, r["beta"], r.get("convection_S"),
+         _scale(r.get("wall_gas_side_T_K"), 1 / result.chamber.temperature_k),
+         r.get("convective_heat_flux_W_m2"), r.get("radiative_heat_flux_W_m2"),
+         r.get("total_heat_flux_W_m2", r.get("convective_heat_flux_W_m2")))
+        for r in selected
+    ])
+    _fill_table(tables[5], 2, [
+        (r["i"], r.get("coolant_T_K"), r.get("coolant_segment_cp_change_percent"),
+         r.get("coolant_cp_j_kg_k"), r.get("coolant_conductivity_w_m_k"),
+         _scale(r.get("coolant_viscosity_pa_s"), 1e6), r.get("coolant_cooling_capacity"),
+         r.get("coolant_speed_m_s"), _scale(r.get("coolant_alpha_W_m2_K"), 1e-3),
+         r.get("coolant_rib_efficiency"),
+         r["coolant_effective_alpha_W_m2_K"] / r["coolant_alpha_W_m2_K"] if result.coolant else None)
+        for r in selected
+    ])
+    _fill_table(tables[6], 2, [(r["i"], r["x_m"], None) for r in selected])
+    _fill_table(tables[7], 2, [
+        (r["i"], r["x_m"], r.get("convection_S"), r.get("convective_heat_flux_W_m2"),
+         r.get("total_heat_flux_W_m2", r.get("convective_heat_flux_W_m2")), r.get("coolant_T_K"),
+         r.get("wall_gas_side_T_K"), r.get("wall_coolant_side_T_K"))
+        for r in selected
+    ])
+
+    selected_ids = {r["i"] for r in selected}
+    segments = {}
+    keep = set()
     for path in paths:
-        suffix = f" · {path[0]['coolant_circuit']}" if len(paths) > 1 else ""
-        for key, name, scale, color in series:
-            values = [(row["x_m"], row[key] * scale) for row in path if key in row and row[key] != ""]
-            if values:
-                x, y = zip(*values)
-                axes.plot(x, y, label=name + suffix, color=color, linestyle="--" if suffix and path is paths[-1] else "-")
-    axes.set(xlabel="Осевое расстояние x, м", ylabel=unit)
-    axes.grid(alpha=0.25)
-    axes.legend(fontsize=8, loc="best")
-    return figure
+        for before, after in zip(path, path[1:]):
+            axial_first = min(before, after, key=lambda r: r["i"])
+            index = axial_first["i"]
+            segments[index] = (before, axial_first["ds_to_next_m"])
+            if index in selected_ids:
+                keep.add(index)
+        peak = max(path[:-1], key=lambda r: r["coolant_friction_dp_to_next_pa"], default=None)
+        if peak is not None:
+            following = path[peak["coolant_flow_order"]]
+            keep.add(min(peak["i"], following["i"]))
+    _fill_table(tables[8], 2, [
+        (index, r["coolant_segment_Re"], r["coolant_segment_relative_roughness"],
+         r["coolant_segment_Re_limit"], r["coolant_segment_friction_factor"], length,
+         r["coolant_friction_dp_to_next_pa"] / 1e6)
+        for index in sorted(keep)
+        for r, length in (segments[index],)
+    ])
+
+
+def _fill_inputs(tables, result, config, throat):
+    operating = config["operating"]
+    cooling = config.get("cooling", {})
+    layer = cooling.get("near_wall_layer", {})
+    limits = cooling.get("limits", {})
+    chamber = result.chamber
+    inlet_pressure = result.inlet["pressure_pa"] if result.coolant and not result.cooling_circuits else None
+    wall_cp = _scale(layer.get("cp_at_wall_j_kg_k"), 1e-3)
+    if layer.get("equilibrium_wall_cp"):
+        values = [r["near_wall_cp_at_wall_J_kg_K"] / 1000 for r in result.rows
+                  if "near_wall_cp_at_wall_J_kg_K" in r]
+        wall_cp = f"{_value(min(values))}–{_value(max(values))}" if values else None
+    values = (
+        operating.get("engine_type"), operating["oxidizer"], operating["fuel"],
+        f"{_value(operating['vacuum_thrust_n'] / 1000)}/—", chamber.pressure_pa / 1e6,
+        operating["exit_pressure_pa"] / 1e6, chamber.stoichiometric_ratio,
+        chamber.excess_oxidizer, chamber.mixture_ratio, chamber.mass_flow_kg_s,
+        chamber.mass_flow_kg_s / (1 + chamber.mixture_ratio),
+        result.coolant.mass_flow_kg_s if result.coolant else None, chamber.temperature_k, chamber.gamma,
+        layer.get("excess_oxidizer"), layer.get("mixture_ratio"), layer.get("temperature_k"),
+        _scale(layer.get("cp_gas_j_kg_k"), 1e-3), wall_cp,
+        _scale(layer.get("gas_constant_j_kg_k"), 1e-3), layer.get("viscosity_pa_s"),
+        None, result.coolant_temperature_limit_k, limits.get("wall_gas_max_k"),
+        limits.get("wall_coolant_max_k"),
+        _scale(limits.get("pressure_loss_max_percent"), chamber.pressure_pa / inlet_pressure)
+        if inlet_pressure is not None else None,
+    )
+    _fill_table(tables[0], 1, [(v,) for v in values], (4,))
+    ribbed = "rib_count" in throat
+    passage_values = (
+        PASSAGE_NAMES.get(result.passage_type), cooling.get("channel_height_mm"), cooling.get("wall_mm"),
+        cooling.get("rib_thickness_mm") if ribbed else None, None, 0 if ribbed else None,
+    )
+    _fill_table(tables[2], 1, [(v,) for v in passage_values], (1,))
+
+
+def _fill_paragraphs(body, result, config, throat):
+    operating = config["operating"]
+    cooling = config.get("cooling", {})
+    layer = cooling.get("near_wall_layer", {})
+    radiation = config.get("radiation", {})
+    wall_checks = [check for check in result.checks if check.unit == "К" and "стенки" in check.name]
+    pressure_check = next((check for check in result.checks if check.unit == "%"), None)
+    if result.cooling_circuits:
+        worst_circuit = max(result.cooling_circuits, key=lambda item: item.friction_loss_pa / item.inlet_pressure_pa)
+        drop_mpa = worst_circuit.friction_loss_pa / 1e6
+        drop_pct = _value(100 * worst_circuit.friction_loss_pa / worst_circuit.inlet_pressure_pa) + "%"
+    elif result.coolant:
+        drop_mpa = result.coolant.friction_loss_pa / 1e6
+        drop_pct = _value(100 * result.coolant.friction_loss_pa / result.inlet["pressure_pa"]) + "%"
+    else:
+        drop_mpa = drop_pct = None
+    conductivity = cooling.get("thermal", {}).get("wall_conductivity_w_m_k")
+    if result.coolant_temperature_limit_k is not None:
+        coolant_temperature = f"Допустимая температура охладителя назначается {_value(result.coolant_temperature_limit_k)} К."
+    else:
+        outlet = result.thermal.outlet_temperature_k if result.thermal else None
+        coolant_temperature = f"Расчётная температура охладителя на выходе составляет {_value(outlet)} К."
+    values = {
+        "value_note": (
+            "Таблицы и графики заполнены по текущему варианту. Числовые подстановки в исходных "
+            "формулах MathType сохранены как примеры методики. Прочерк означает, что показатель не задан "
+            "или не выведен отдельным результатом."
+        ),
+        "coolant_temperature": coolant_temperature,
+        "cold_wall_limit": "Допустимая температура огневой стенки со стороны охладителя составляет "
+                           f"{_value(cooling.get('limits', {}).get('wall_coolant_max_k'))} К.",
+        "first_approximation": "В Wolfram в таблицу 8 выведены температуры из решения теплового баланса. "
+                               "Промежуточные значения для таблицы 7 отсутствуют.",
+        "passage": PASSAGE_NAMES.get(result.passage_type),
+        "wall_choice": f"равной {_value(cooling.get('wall_mm'))} мм",
+        "outer_wall_choice": "равной — мм",
+        "rib_choice": f"назначаем её {_value(cooling.get('rib_thickness_mm') if 'rib_count' in throat else None)} мм",
+        "height_choice": f"назначаем её равной {_value(cooling.get('channel_height_mm'))} мм",
+        "angle_choice": "назначаем 0 градусов" if "rib_count" in throat else "не задаём",
+        "min_pitch": cooling.get("throat_min_pitch_mm") if "rib_count" in throat else None,
+        "rib_count": throat.get("rib_count"),
+        "throat_pitch": f"равным {_value(_scale(throat.get('rib_pitch_m'), 1000))}",
+        "max_pitch_mm": f"{_value(cooling.get('max_pitch_mm') if 'rib_count' in throat else None)} мм",
+        "nonisobaric": f"равной {_value(layer.get('nonisobaric_factor'))}",
+        "prandtl": layer.get("prandtl"),
+        "radiation_co2": None,
+        "radiation_h2o": None,
+        "radiation_beta": result.rows[0].get("radiation_h2o_beta"),
+        "wall_emissivity": radiation.get("wall_emissivity"),
+        "layer_transmission": radiation.get("layer_transmission"),
+        "wall_conductivity": f"{_value(conductivity)} Вт/м*К",
+        "roughness": cooling.get("flow", {}).get("roughness_mm"),
+        "shape_factor": None,
+        "pressure_drop_mpa": drop_mpa,
+        "pressure_drop_pct": drop_pct,
+        "thrust": operating["vacuum_thrust_n"] / 1000,
+        "chamber_pressure": result.chamber.pressure_pa / 1e6,
+        "chamber_temperature": result.chamber.temperature_k,
+        "layer_temperature": layer.get("temperature_k"),
+        "wall_status": (
+            "недостаточна по заданным ограничениям"
+            if any(check.first_exceeded is not None for check in wall_checks)
+            else "удовлетворительна" if wall_checks else "не оценивалась по заданным ограничениям"
+        ),
+        "pressure_status": (
+            "превышает заданный предел потерь" if pressure_check.first_exceeded is not None
+            else "допустимо по заданному пределу потерь"
+        ) if pressure_check else "не сравнивалось с заданным пределом потерь",
+    }
+    for node in body.iter(W + "t"):
+        if node.text and "{{" in node.text:
+            node.text = SLOT.sub(lambda match: _value(values[match[1]]), node.text)
+
+
+def _save_figure(figure):
+    image = BytesIO()
+    figure.savefig(image, format="png", dpi=165, facecolor="white")
+    return image.getvalue()
+
+
+def _scheme(result, config, throat, selected):
+    mesh = build_mesh_figure(
+        result.contour, selected, boundaries=result.boundaries, detailed=False,
+    )
+    axes = mesh.axes[0]
+    for row in selected:
+        axes.annotate(str(row["i"]), (1000 * row["x_m"], 500 * row["D_m"]), xytext=(0, 3),
+                      textcoords="offset points", ha="center", fontsize=7)
+    if result.passage_type is None:
+        return _save_figure(mesh)
+    if result.coolant:
+        extent = axes.get_ylim()[1]
+        for index, path in enumerate(coolant_paths(result.rows)):
+            start, end = (1000 * row["x_m"] for row in (path[0], path[-1]))
+            vertical = (0.32 if index == 0 else -0.32) * extent
+            axes.annotate("", (end, vertical), (start, vertical),
+                          arrowprops={"arrowstyle": "->", "color": "#557755", "linewidth": 0.9})
+    passage = build_passage_figure(config["cooling"], throat)
+    page = Image.new("RGB", (1433, 794), "white")
+    for figure, y, limit in ((passage, 8, (555, 240)), (mesh, 249, (1393, 535))):
+        with Image.open(BytesIO(_save_figure(figure))) as graphic:
+            graphic.thumbnail(limit, Image.Resampling.LANCZOS)
+            page.paste(graphic, ((page.width - graphic.width) // 2, y))
+    image = BytesIO()
+    page.save(image, format="PNG")
+    return image.getvalue()
+
+
+def _profile(rows, paths, series, title, unit, dimensions):
+    figure = Figure(figsize=dimensions, layout="constrained")
+    axes = figure.add_subplot()
+    for number, path in enumerate(paths or [rows]):
+        for key, name, color in series:
+            points = [(row["i"], row[key]) for row in path if row.get(key) not in ("", None)]
+            if points:
+                x, y = zip(*points)
+                axes.plot(x, y, label=name if number == 0 else None, color=color,
+                          linestyle="-" if number == 0 else "--", linewidth=1.6)
+    if axes.lines:
+        axes.legend(loc="upper center", bbox_to_anchor=(0.5, -0.15), ncol=len(series), fontsize=8,
+                    frameon=False)
+        axes.set_ylim(bottom=min(0, axes.get_ylim()[0]))
+    else:
+        axes.text(0.5, 0.5, "—", transform=axes.transAxes, ha="center", va="center")
+    axes.set(title=title, xlabel="Номер сечения", ylabel=unit)
+    axes.xaxis.set_major_locator(MaxNLocator(nbins=12, integer=True))
+    axes.yaxis.set_major_formatter(FormatStrFormatter("%.0f"))
+    axes.spines[["top", "right"]].set_visible(False)
+    axes.grid(color="#bfbfbf", linewidth=0.6)
+    return _save_figure(figure)
 
 
 def write_word_report(path, result, config):
     path = Path(path)
     if path.suffix.lower() != ".docx":
         raise ValueError("Для отчёта Word укажи имя файла с расширением .docx.")
-    report = _Report(*_document())
     rows = result.rows
     throat = min(rows, key=lambda row: row["D_m"])
-    paths = coolant_paths(rows) if result.coolant else [rows]
-    chosen = {rows[0]["i"], throat["i"], rows[-1]["i"]}
-    chosen.update(row["i"] for row in rows if row["point"])
-    chosen.update(check.maximum_section["i"] for check in result.checks)
-    chosen.update(row["i"] for circuit in paths for row in (circuit[0], circuit[-1]))
-    selected = [row for row in rows if row["i"] in chosen]
-
-    def sections(title, columns, data=selected):
-        report.table(title, ("№", "x, м", *(label for label, _, _ in columns)),
-                     ((row["i"], row["x_m"], *(row[key] * scale if row.get(key) not in ("", None)
-                                             else None for _, key, scale in columns)) for row in data))
-
-    report.heading("Введение")
-    report.paragraph("Расчёт наружного проточного охлаждения камеры. По сечениям определяются геометрия, "
-                     "тепловые потоки, температура стенки и потери давления охладителя.")
-    report.heading("Основные условные обозначения")
-    report.paragraph("x — осевая координата, D — диаметр, F — площадь прохода, T — температура, "
-                     "p — давление, q — плотность теплового потока, α — коэффициент теплоотдачи.")
-    report.heading("1. Идентификация объекта расчёта")
-    report.heading("1.1. Исходные данные, условия и ограничения", 2)
-    if result.coolant:
-        inputs = variant_inputs(config, result.chamber, paths[0][0])
-        report.table("Исходные данные", ("Раздел", "Параметр", "Обозначение", "Ед.", "Значение"), inputs)
-    else:
-        operating = config["operating"]
-        report.table("Исходные данные", ("Параметр", "Ед.", "Значение"), (
-            ("Окислитель", "", operating["oxidizer"]), ("Горючее", "", operating["fuel"]),
-            ("Давление в камере", "МПа", operating["chamber_pressure_pa"] / 1e6),
-            ("Давление на срезе", "МПа", operating["exit_pressure_pa"] / 1e6),
-        ))
-    report.heading("1.2. Расчётная схема охлаждения", 2)
-    report.figure("Контур камеры и расчётные сечения", build_mesh_figure(
-        result.contour, rows, boundaries=result.boundaries, inlet=result.inlet,
-    ))
-    if result.passage_type:
-        report.figure("Поперечное сечение тракта в горле", build_passage_figure(config["cooling"], throat))
-    report.heading("1.3. Геометрические параметры камеры и тракта", 2)
-    report.paragraph("Площадь сечения F = πD²/4. Для прямоугольных каналов проходная площадь равна "
-                     "площади одного канала, умноженной на их число. Гидравлический диаметр dₕ = 4F/P.")
-    sections("Геометрия характерных сечений", (
-        ("D, м", "D_m", 1), ("F/Fкр", "F_over_F_throat", 1), ("Рёбра", "rib_count", 1),
-        ("F тракта, м²", "coolant_flow_area_m2", 1), ("dₕ, мм", "coolant_hydraulic_D_m", 1000),
-    ))
-
-    heat_fields = (
-        ("Конвекция", "convective_heat_flux_W_m2", "#20558a"),
-        ("Излучение", "radiative_heat_flux_W_m2", "#b25238"),
-        ("Суммарный поток", "total_heat_flux_W_m2", "#3b735e"),
-    )
-    if any(key in rows[0] for _, key, _ in heat_fields):
-        report.heading("2. Расчёт тепловых потоков в камере")
-        if "convective_heat_flux_W_m2" in rows[0]:
-            report.heading("2.1. Конвективный поток", 2)
-            report.paragraph("См. принятую модель конвекции в разделе «Приложение».")
-        if "radiative_heat_flux_W_m2" in rows[0]:
-            report.heading("2.2. Лучистый поток", 2)
-            report.paragraph("Лучистая составляющая прибавляется к конвективной при расчёте потока в стенку.")
-        active = [(label, key, color) for label, key, color in heat_fields if key in rows[0]]
-        sections("Плотности теплового потока", tuple((f"{label}, МВт/м²", key, 1e-6) for label, key, _ in active))
-        report.figure("Распределение плотностей теплового потока",
-                      _profile(paths, tuple((key, label, 1e-6, color)
-                                            for label, key, color in active), "МВт/м²"))
-
-    if result.coolant:
-        report.heading("3. Расчёт теплоотдачи в тракте охлаждения")
-        report.heading("3.1. Температура и свойства охладителя", 2)
-        report.paragraph("Свойства охладителя взяты из приложения А или заданы в варианте.")
-        report.heading("3.2. Коэффициент теплоотдачи и оребрение", 2)
-        report.paragraph("Коэффициент теплоотдачи α = Nu·λ/dₕ. Эффективный коэффициент учитывает оребрение.")
-        sections("Свойства охладителя и теплоотдача", (
-            ("T, К", "coolant_T_K", 1), ("cₚ, Дж/(кг·К)", "coolant_cp_j_kg_k", 1),
-            ("Re", "coolant_Re", 1), ("Nu", "coolant_Nu", 1),
-            ("α, Вт/(м²·К)", "coolant_alpha_W_m2_K", 1),
-            ("α эфф., Вт/(м²·К)", "coolant_effective_alpha_W_m2_K", 1),
-        ))
-
-    temperatures = (
-        ("T газовой стороны, К", "wall_gas_side_T_K", 1),
-        ("T стороны охладителя, К", "wall_coolant_side_T_K", 1),
-        ("T охладителя, К", "coolant_T_K", 1),
-    )
-    if result.thermal:
-        report.heading("4. Определение температурного состояния стенки")
-        report.paragraph("На каждом сечении решается стационарный тепловой баланс между газом, "
-                         "огневой стенкой и охладителем.")
-        sections("Температуры в характерных сечениях", temperatures)
-        report.figure("Распределение температур", _profile(paths, tuple(
-            (key, label.removesuffix(", К"), 1, color) for (label, key, _), color in
-            zip(temperatures, ("#b25238", "#3b735e", "#20558a"))
-        ), "К"))
-
-    if result.coolant:
-        report.heading("5. Расчёт потерь давления охладителя")
-        report.paragraph("По отрезкам применяется формула Дарси Δp = ξ·(L/dₕ)·ρu²/2. "
-                         "Для независимых контуров перепады определяются отдельно.")
-        report.table("Результаты по контурам",
-                     ("Контур", "Расход, кг/с", "T выхода, К", "p входа, МПа", "p выхода, МПа", "Δp, МПа"),
-                     ((circuit[0].get("coolant_circuit", "Основной"),
-                       circuit[0].get("coolant_circuit_mass_flow_kg_s", result.coolant.mass_flow_kg_s),
-                       circuit[-1].get("coolant_T_K"), circuit[0]["coolant_pressure_pa"] / 1e6,
-                       circuit[-1]["coolant_pressure_pa"] / 1e6,
-                       (circuit[0]["coolant_pressure_pa"] - circuit[-1]["coolant_pressure_pa"]) / 1e6)
-                      for circuit in paths))
-        report.figure("Распределение давления охладителя",
-                      _profile(paths, (("coolant_pressure_pa", "Давление охладителя", 1e-6, "#20558a"),), "МПа"))
-
-    report.heading("Выводы")
-    if result.checks:
-        report.table("Проверка ограничений", ("Показатель", "Ед.", "Расчёт", "Предел", "Итог"), (
-            (check.name, check.unit, check.maximum, check.limit,
-             "В пределах" if check.first_exceeded is None else "Предел нарушен") for check in result.checks
-        ))
-    else:
-        report.paragraph("Проверка ограничений для данного варианта отсутствует.")
-    report.heading("Источники и принятые модели")
-    report.paragraph("Учебный отчёт «DZ_otchet» использован для структуры документа. "
-                     "Числа в таблицах относятся к текущему варианту Wolfram.")
-    report.heading("Приложение. Методика и результаты по всем сечениям")
-    for title, description in result.method_notes:
-        report.paragraph(f"{title} — {description}")
-    columns = (("D, м", "D_m", 1), ("p газа, МПа", "p_Pa", 1e-6),
-               ("p охладителя, МПа", "coolant_pressure_pa", 1e-6))
-    sections("Полная таблица сечений", columns + (temperatures if result.thermal else ()), rows)
+    paths = coolant_paths(rows) if result.coolant else []
+    selected = _selected_sections(result, throat, paths)
+    images = {
+        48: _scheme(result, config, throat, selected),
+        141: _profile(rows, paths, HEAT, "Распределение тепловых потоков по длине сопла", "q, Вт/м²", (6.53, 3.94)),
+        188: _profile(rows, paths, HEAT[1:], "Распределение тепловых потоков по длине сопла", "q, Вт/м²", (5.86, 3.74)),
+        189: _profile(rows, paths, TEMPERATURE, "Распределение температур по длине сопла", "T, К", (5.92, 3.92)),
+    }
+    replacements = {f"word/media/image{index}.png": png for index, png in images.items()}
     with NamedTemporaryFile(dir=path.parent, suffix=".docx", delete=False) as file:
         temporary = Path(file.name)
     try:
-        report.document.save(temporary)
+        with ZipFile(TEMPLATE) as template, ZipFile(temporary, "w", compression=ZIP_DEFLATED) as report:
+            document = etree.fromstring(template.read(DOCUMENT_XML))
+            body = document.find(W + "body")
+            tables = body.findall(W + "tbl")
+            _fill_inputs(tables, result, config, throat)
+            _fill_section_tables(tables, result, selected, throat, paths)
+            _fill_paragraphs(body, result, config, throat)
+            replacements[DOCUMENT_XML] = etree.tostring(
+                document, encoding="UTF-8", xml_declaration=True, standalone=True,
+            )
+            for name in template.namelist():
+                report.writestr(name, replacements[name] if name in replacements else template.read(name))
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
