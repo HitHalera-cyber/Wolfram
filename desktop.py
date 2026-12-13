@@ -1120,7 +1120,11 @@ def verify_packaged_app(directory):
         ]
         contents = [node.text for node in word_report._element.iter(qn("w:instrText"))
                     if node.text and node.text.strip().startswith("TOC ")]
-        if len(content_fields) < 15 or len(contents) != 1 or "\\h" in contents[0]:
+        bookmarks = {
+            node.get(qn("w:name")) for node in word_report._element.iter(qn("w:bookmarkStart"))
+        }
+        targets = {field.get(qn("w:instr")).split()[1] for field in content_fields}
+        if len(targets) < 15 or not targets <= bookmarks or len(contents) != 1 or r"\u" not in contents[0].split():
             raise RuntimeError("The Word contents lack updatable page references.")
         if not any(node.get(qn("w:dirty")) == "true" for node in word_report._element.iter(qn("w:fldChar"))):
             raise RuntimeError("The Word contents are not marked for update.")
