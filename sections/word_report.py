@@ -377,7 +377,7 @@ def _format_body(body):
         layout.line_spacing = 1.5
         layout.space_before = Pt(0)
         layout.space_after = Pt(0)
-        if text == "Введение":
+        if style == "a" and text == "Введение":
             layout.page_break_before = True
         if is_figure or is_caption:
             paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
