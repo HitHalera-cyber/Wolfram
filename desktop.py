@@ -1100,7 +1100,10 @@ def verify_packaged_app(directory):
             raise RuntimeError("The Word report could not be exported from the results.")
         from docx import Document
 
-        report_tables = Document(word_path).tables
+        word_report = Document(word_path)
+        if any("{{" in paragraph.text for paragraph in word_report.paragraphs):
+            raise RuntimeError("The Word report contains an unfilled template field.")
+        report_tables = word_report.tables
         if len(report_tables) != 9 or not 2 < len(report_tables[1].rows) <= 13:
             raise RuntimeError("The original Word tables or shortened section list were lost.")
         section_numbers = {int(row.cells[0].text) for row in report_tables[1].rows[2:]}

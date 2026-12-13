@@ -19,7 +19,7 @@ from .passage_plot import build_passage_figure
 TEMPLATE = Path(__file__).with_name("word_template.docx")
 DOCUMENT_XML = "word/document.xml"
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
-SLOT = re.compile(r"\{\{([a-z_]+)\}\}")
+SLOT = re.compile(r"\{\{([a-z_0-9]+)\}\}")
 PASSAGE_NAMES = {
     "rectangular": "прямоугольные рёбра",
     "corrugated": "гофрированная проставка",
