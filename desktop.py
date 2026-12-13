@@ -1120,6 +1120,9 @@ def verify_packaged_app(directory):
         ]
         if len(content_fields) < 15 or any(field.get(qn("w:dirty")) != "true" for field in content_fields):
             raise RuntimeError("The Word contents lack updatable page references.")
+        page_numbers = [field.find(".//" + qn("w:t")).text or "" for field in content_fields]
+        if not all(page.isdigit() for page in page_numbers) or len(set(page_numbers)) < 10:
+            raise RuntimeError("The exported Word contents have missing or invalid page numbers.")
         section = word_report.sections[-1]
         table_width = sum(column.width for column in report_tables[5].columns)
         if table_width > section.page_width - section.left_margin - section.right_margin:

@@ -1,4 +1,4 @@
-"""Word page references and their optional cache from a paginated copy."""
+"""Populate Word page references from the actual layout of a paginated copy."""
 
 import os
 import re
@@ -10,11 +10,13 @@ from tempfile import TemporaryDirectory
 from zipfile import ZipFile, ZIP_DEFLATED
 
 from lxml import etree
+from pypdf import PdfReader
+from pypdf.errors import PdfReadError
 
 
 DOCUMENT_XML = "word/document.xml"
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
-_DESTINATION = re.compile(r'^\s*(\d+)\s+\[.*\]\s+"(?:5F|_)Toc(\d+)"\s*$')
+_DESTINATION = re.compile(r"/?(?:5F|_)Toc(\d+)")
 _WORD_PAGE = re.compile(r"^(_Toc\d+)\s+(\d+)$")
 _WORD_PAGINATION = """
 $ErrorActionPreference = 'Stop'
@@ -108,8 +110,10 @@ def _pages_from_word(path):
 
 
 def _pages_from_libreoffice(path):
-    soffice, pdfinfo = shutil.which("soffice"), shutil.which("pdfinfo")
-    if not soffice or not pdfinfo:
+    root = Path(__file__).resolve().parents[1]
+    bundled = root / "word-layout" / "program" / "soffice.com"
+    soffice = str(bundled) if bundled.is_file() else shutil.which("soffice")
+    if not soffice:
         return {}
 
     export = 'pdf:writer_pdf_Export:{"ExportBookmarksToPDFDestination":{"type":"boolean","value":"true"}}'
@@ -119,36 +123,43 @@ def _pages_from_libreoffice(path):
             subprocess.run(
                 [soffice, f"-env:UserInstallation={(work / 'profile').as_uri()}", "--headless",
                  "--convert-to", export, "--outdir", directory, str(path)],
-                check=True, capture_output=True, timeout=30,
+                check=True, capture_output=True, timeout=45,
+                creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
             )
-            destinations = subprocess.run(
-                [pdfinfo, "-dests", str(work / path.with_suffix(".pdf").name)],
-                check=True, capture_output=True, text=True, timeout=10,
-            ).stdout
-        except (OSError, subprocess.SubprocessError):
+            with (work / path.with_suffix(".pdf").name).open("rb") as stream:
+                pdf = PdfReader(stream)
+                return {
+                    "_Toc" + match[1]: str(page + 1)
+                    for name, location in pdf.named_destinations.items()
+                    if (match := _DESTINATION.fullmatch(name))
+                    and (page := pdf.get_destination_page_number(location)) is not None
+                    and page >= 0
+                }
+        except (OSError, PdfReadError, subprocess.SubprocessError):
             return {}
-    return {
-        "_Toc" + match[2]: match[1]
-        for line in destinations.splitlines()
-        if (match := _DESTINATION.fullmatch(line))
-    }
 
 
 def refresh_contents_pages(path):
     # Read page numbers from a renderer without resaving the MathType objects.
     path = Path(path).resolve()
-    pages = _pages_from_word(path) or _pages_from_libreoffice(path)
-    if not pages:
+    with ZipFile(path) as original:
+        document = etree.fromstring(original.read(DOCUMENT_XML))
+    fields = {}
+    for field in document.iter(W + "fldSimple"):
+        instruction = field.get(W + "instr", "").split()
+        if len(instruction) >= 2 and instruction[0] == "PAGEREF":
+            fields[instruction[1]] = field.find(f"{W}r/{W}t")
+    pages = _pages_from_libreoffice(path)
+    if not fields.keys() <= pages.keys():
+        pages = _pages_from_word(path)
+    if not fields or not fields.keys() <= pages.keys():
         return False
+    for heading, value in fields.items():
+        value.text = pages[heading]
     # Write beside the report so replacement remains atomic.
     with TemporaryDirectory(prefix=".qcold-word-", dir=path.parent) as directory:
         replacement = Path(directory) / path.name
         with ZipFile(path) as original:
-            document = etree.fromstring(original.read(DOCUMENT_XML))
-            for field in document.iter(W + "fldSimple"):
-                instruction = field.get(W + "instr", "").split()
-                if len(instruction) >= 2 and instruction[0] == "PAGEREF" and instruction[1] in pages:
-                    field.find(f"{W}r/{W}t").text = pages[instruction[1]]
             updated = etree.tostring(document, encoding="UTF-8", xml_declaration=True, standalone=True)
             with ZipFile(replacement, "w", compression=ZIP_DEFLATED) as output:
                 for name in original.namelist():

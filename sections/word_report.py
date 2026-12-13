@@ -15,7 +15,9 @@ from docx.text.paragraph import Paragraph
 from lxml import etree
 from matplotlib.figure import Figure
 from matplotlib.ticker import FuncFormatter, MaxNLocator
+import numpy as np
 from PIL import Image
+from scipy.interpolate import PchipInterpolator
 
 from .cooling import coolant_paths
 from .mesh_plot import build_mesh_figure
@@ -456,19 +458,38 @@ def _scheme(result, config, throat, selected):
     return image.getvalue()
 
 
+def _interpolated_profile(points, transitions, half_width):
+    x, y = np.asarray(sorted(points)).T
+    keep = np.ones(len(x), dtype=bool)
+    for transition in transitions:
+        if x[0] < transition < x[-1]:
+            keep &= np.abs(x - transition) >= half_width
+    keep[[0, -1]] = True
+    if keep.all():
+        return x, y
+    samples = np.unique(np.concatenate((x, np.linspace(x[0], x[-1], 1200))))
+    return samples, PchipInterpolator(x[keep], y[keep])(samples)
+
+
 def _profile(rows, paths, series, title, unit, dimensions, *, scale=1):
     figure = Figure(figsize=dimensions, layout="constrained")
     axes = figure.add_subplot()
+    changes = {row["x_m"] for row in rows if "смена числа рёбер" in row["point"]}
+    half_width = 0.02 * (rows[-1]["x_m"] - rows[0]["x_m"])
+    smoothed = {"convective_heat_flux_W_m2", "total_heat_flux_W_m2",
+                "wall_gas_side_T_K", "wall_coolant_side_T_K"}
     for number, path in enumerate(paths or [rows]):
         for key, name, color in series:
             points = [(row["x_m"], row[key] * scale) for row in path if row.get(key) not in ("", None)]
             if points:
-                x, y = zip(*points)
+                if key in smoothed and len(points) > 2:
+                    x, y = _interpolated_profile(points, changes, half_width)
+                else:
+                    x, y = zip(*points)
                 axes.plot(x, y, label=name if number == 0 else None, color=color,
                           linestyle="-" if number == 0 else "--", linewidth=1.6)
     if axes.lines:
-        changes = [row["x_m"] for row in rows if "смена числа рёбер" in row["point"]]
-        for index, x in enumerate(changes):
+        for index, x in enumerate(sorted(changes)):
             axes.axvline(x, color="#666666", linestyle=":", linewidth=0.85,
                          label="Смена числа рёбер" if index == 0 else None)
         axes.legend(loc="upper center", bbox_to_anchor=(0.5, -0.15), ncol=len(series) + bool(changes), fontsize=8,
@@ -521,6 +542,17 @@ def write_word_report(path, result, config):
                 f"В таблицах приведены только основные сечения. "
                 f"Расчёт выполнен по всем {len(rows)} сечениям."
             )
+            if any("смена числа рёбер" in row["point"] for row in rows):
+                caption = next(
+                    paragraph for paragraph in body.findall(W + "p")
+                    if "".join(node.text or "" for node in paragraph.iter(W + "t")).startswith("Рисунок 2")
+                )
+                note = OxmlElement("w:p")
+                caption.addnext(note)
+                Paragraph(note, None).add_run(
+                    "На графиках линии теплового потока и температуры стенки интерполированы "
+                    "в местах смены числа рёбер. В таблицах приведены расчётные значения."
+                )
             for paragraph in unused_notes:
                 body.remove(paragraph)
             rebuild_contents(body)
@@ -531,7 +563,8 @@ def write_word_report(path, result, config):
             )
             for name in template.namelist():
                 report.writestr(name, replacements[name] if name in replacements else template.read(name))
-        refresh_contents_pages(temporary)
+        if not refresh_contents_pages(temporary):
+            raise RuntimeError("Не удалось определить страницы содержания. Проверь доступность LibreOffice или Microsoft Word.")
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
