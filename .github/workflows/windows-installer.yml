@@ -87,7 +87,7 @@ jobs:
 
   word-example:
     needs: installer
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -96,8 +96,9 @@ jobs:
           path: word-example
       - name: Install report pagination tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libreoffice-writer poppler-utils fonts-crosextra-carlito fonts-liberation python3-lxml
+          apt_sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get "${apt_sources[@]}" update
+          sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends libreoffice-writer poppler-utils fonts-crosextra-carlito fonts-liberation python3-lxml
       - name: Fill Word preview page numbers
         run: /usr/bin/python3 packaging/cache_word_pages.py word-example/cooling_report.docx
       - uses: actions/upload-artifact@v4
