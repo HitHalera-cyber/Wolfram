@@ -50,9 +50,7 @@ def build_mesh_figure(contour, rows, *, boundaries=(), inlet=None, detailed=True
                       textcoords="offset points", fontsize=8, va="top")
     if inlet is not None and inlet.get("dual_feed"):
         for path, vertical in zip(coolant_paths(rows), (0.18 * extent, -0.18 * extent)):
-            start, end = (1000 * row["x_m"] for row in (path[0], path[-1]))
-            overview.annotate("", (end, vertical), (start, vertical),
-                              arrowprops={"arrowstyle": "->", "color": "tab:green", "linewidth": 1.1})
+            start = 1000 * path[0]["x_m"]
             overview.annotate(path[0]["coolant_circuit"], (start, vertical), xytext=(3, 5),
                               textcoords="offset points", color="darkgreen", fontsize=8)
     elif inlet is not None:
@@ -62,8 +60,6 @@ def build_mesh_figure(contour, rows, *, boundaries=(), inlet=None, detailed=True
                               textcoords="offset points", color="darkgreen", fontsize=8,
                               bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.86},
                               ha="left" if index == 0 else "right")
-        overview.annotate("", (locations[destination], 0), (locations[source], 0),
-                          arrowprops={"arrowstyle": "->", "color": "tab:green", "linewidth": 1.1})
     detail = axes_list[1]
     detail.set_title("Окрестность критического сечения")
     margin = 4 * max(b - a for a, b in zip(locations, locations[1:]))
