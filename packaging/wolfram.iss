@@ -21,7 +21,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir={#SetupOutput}
 OutputBaseFilename=Q.cold-Setup-{#AppVersion}-x64
 UninstallDisplayIcon={app}\Q.cold.exe
-Compression=lzma2
+Compression=lzma2/fast
 SolidCompression=yes
 WizardStyle=modern
 
