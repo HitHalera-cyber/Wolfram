@@ -1082,6 +1082,7 @@ def verify_packaged_app(directory):
         save_variant(load_variant(DEFAULT_CONFIG), source)
         app = DesktopApp(root, source)
         app.fields[WALL_CP_FLAG][1].set(True)
+        app.fields[f"{NEAR_WALL_PATH}.temperature_k"][1].set("1500")
         if "operating.use_directive_core" in app.fields:
             app.fields["operating.use_directive_core"][3].invoke()
         app.geometry_config = app.draft().unwrap()
@@ -1109,7 +1110,7 @@ def verify_packaged_app(directory):
         if any("{{" in paragraph.text for paragraph in word_report.paragraphs):
             raise RuntimeError("The Word report contains an unfilled template field.")
         report_tables = word_report.tables
-        if len(report_tables) != 9 or not 2 < len(report_tables[1].rows) <= 13:
+        if len(report_tables) != 9 or len(report_tables[1].rows) < 22:
             raise RuntimeError("The original Word tables or shortened section list were lost.")
         if report_tables[2].rows[-2].cells[-1].text != "4":
             raise RuntimeError("The Word report omitted the outer wall thickness.")
@@ -1138,6 +1139,10 @@ def verify_packaged_app(directory):
             raise RuntimeError("The Word report omitted a numbered figure caption.")
         section_numbers = {int(row.cells[0].text) for row in report_tables[1].rows[2:]}
         throat = min(result.rows, key=lambda row: row["D_m"])
+        if not (result.rows[0]["near_wall_layer_T_K"] == app.geometry_config["cooling"]["near_wall_layer"]["temperature_k"]
+                and throat["near_wall_layer_T_K"] == throat["T_K"]
+                and result.rows[-1]["near_wall_layer_T_K"] == result.rows[-1]["T_K"]):
+            raise RuntimeError("The exhaust gas temperature does not follow the core downstream of the chamber.")
         if not {result.rows[0]["i"], throat["i"], result.rows[-1]["i"]} <= section_numbers:
             raise RuntimeError("The Word report did not include both ends and the throat.")
         from numpy import __version__ as numpy_version

@@ -57,8 +57,17 @@ def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity, *, w
     b_curve = load_b_curve(chamber.gamma) if constant_b is None else None
 
     diameter_throat = 2 * min(radius for _, radius, _ in chamber.contour)
-    s_factor = 2.065 * viscosity**0.15 / (gas_constant * temperature)**0.425
     q_factor = (nonisobaric * chamber.pressure_pa)**0.85 / (diameter_throat**0.15 * prandtl**0.58)
+    contraction_x = next(x for x, _, label in chamber.contour if label == "начало сужения")
+    throat_x = min(chamber.contour, key=lambda node: node[1])[0]
+    gas_factors = {}
+    for row in rows:
+        # Hand over to the local core temperature through the converging section.
+        fraction = min(1.0, max(0.0, (row["x_m"] - contraction_x) / (throat_x - contraction_x)))
+        weight = fraction**2 * (3 - 2 * fraction)
+        local_temperature = (1 - weight) * temperature + weight * row["T_K"]
+        row["near_wall_layer_T_K"] = local_temperature
+        gas_factors[row["i"]] = 2.065 * viscosity**0.15 / (gas_constant * local_temperature)**0.425
 
     model = mode.get("convection_model", "4.4")
     if model not in ("4.2", "4.4"):
@@ -82,10 +91,10 @@ def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity, *, w
         b = b_curve(relative_wall_temperature) if b_curve is not None else constant_b
         cp_at_wall = wall_cp(wall_temperature)
         cp_mean = (cp_gas + cp_at_wall) / 2
-        s_per_kelvin = s_factor * cp_mean / (
+        s_per_kelvin = gas_factors[row["i"]] * cp_mean / (
             (1 + relative_wall_temperature)**0.595 * (3 + relative_wall_temperature)**0.15
         )
-        delta_temperature = temperature - wall_temperature
+        delta_temperature = row["near_wall_layer_T_K"] - wall_temperature
         profile = 1 - row["beta"]**2
         if full:
             phi1, _ = profile_functions(row, relative_wall_temperature)
@@ -99,7 +108,7 @@ def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity, *, w
 
     # Initialize the wall field using the local profile factor.
     full = False
-    result = _march(rows, evaluate, temperature, conductivity, mass_flow, heat_capacity,
+    result = _march(rows, evaluate, conductivity, mass_flow, heat_capacity,
                     minimum_wall_temperature)
     for row in rows:
         row["convection_B_extrapolated"] = (
@@ -115,7 +124,7 @@ def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity, *, w
         for index, (left, right) in enumerate(zip(rows, rows[1:])):
             dx = (right["x_m"] - left["x_m"]) / diameter_throat
             profile_integrals[right["i"]] = profile_integrals[left["i"]] + dx * (phi3[index] + phi3[index + 1]) / 2
-        result = _march(rows, evaluate, temperature, conductivity, mass_flow, heat_capacity,
+        result = _march(rows, evaluate, conductivity, mass_flow, heat_capacity,
                         minimum_wall_temperature, singular_head=(inlet_integral == 0))
         if max(abs(row["wall_gas_side_T_K"] - wall) for row, wall in zip(rows, walls)) < 0.01:
             for row in rows:
@@ -124,7 +133,7 @@ def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity, *, w
     raise ValueError("Расчёт конвекции по (4.2) не сошёлся.")
 
 
-def _march(rows, evaluate, temperature, conductivity, mass_flow, heat_capacity,
+def _march(rows, evaluate, conductivity, mass_flow, heat_capacity,
            minimum_wall_temperature, *, singular_head=False):
     flow = rows if rows[0]["coolant_flow_order"] == 1 else rows[::-1]
     inlet = flow[0]["coolant_inlet_T_K"]
@@ -163,7 +172,7 @@ def _march(rows, evaluate, temperature, conductivity, mass_flow, heat_capacity,
 
         if base_temperature <= 0:
             raise ValueError("Тепловой баланс вышел за пределы положительных температур.")
-        low, high = sorted((base_temperature, temperature))
+        low, high = sorted((base_temperature, row["near_wall_layer_T_K"]))
         if low < minimum_wall_temperature:
             low = minimum_wall_temperature
             if high < low or residual(low) > 0:
@@ -183,7 +192,7 @@ def _march(rows, evaluate, temperature, conductivity, mass_flow, heat_capacity,
             total_heat += heat
         coolant_temperature += rise
         row.update(
-            near_wall_layer_T_K=temperature, near_wall_cp_at_wall_J_kg_K=cp_at_wall,
+            near_wall_cp_at_wall_J_kg_K=cp_at_wall,
             convection_B=b, convection_S=s,
             coolant_T_K=coolant_temperature, gas_alpha_W_m2_K=alpha,
             convective_heat_flux_W_m2=convective_flux, total_heat_flux_W_m2=flux, wall_gas_side_T_K=wall,

@@ -24,6 +24,7 @@ from .word_contents import DOCUMENT_XML, W, rebuild_contents, refresh_contents_p
 
 
 TEMPLATE = Path(__file__).with_name("word_template.docx")
+SECTION_COUNT = 20
 SLOT = re.compile(r"\{\{([a-z_0-9]+)\}\}")
 PASSAGE_NAMES = {
     "rectangular": "прямоугольные рёбра",
@@ -83,14 +84,14 @@ def _selected_sections(result, throat, paths):
         if key in rows[0]:
             chosen.add(max(rows, key=lambda row: row[key])["i"])
             break
-    anchors = [x for x, _ in result.boundaries] + [
-        rows[0]["x_m"] + (rows[-1]["x_m"] - rows[0]["x_m"]) * part
-        for part in (0.25, 0.5, 0.75)
-    ]
-    for x in anchors:
-        if len(chosen) >= 9:
-            break
+    for x, _ in result.boundaries:
         chosen.add(min(rows, key=lambda row: abs(row["x_m"] - x))["i"])
+    by_id = {row["i"]: row["x_m"] for row in rows}
+    while len(chosen) < min(SECTION_COUNT, len(rows)):
+        chosen.add(max(
+            (index for index in by_id if index not in chosen),
+            key=lambda index: min(abs(by_id[index] - by_id[other]) for other in chosen),
+        ))
     return [row for row in rows if row["i"] in chosen]
 
 
@@ -139,7 +140,7 @@ def _fill_section_tables(tables, result, config, selected, throat, paths):
             if child.tag != W + "pPr":
                 paragraph.remove(child)
         node = etree.SubElement(etree.SubElement(paragraph, W + "r"), W + "t")
-        node.text = ("T₀г, газ у стенки", "К")[row_index] if row_index < 2 else ""
+        node.text = ("Температура газа", "К")[row_index] if row_index < 2 else ""
         row.append(cell)
     _fill_table(temperatures, 2, [
         (r["i"], r["x_m"], r.get("wall_gas_side_T_K"), r.get("near_wall_layer_T_K", layer_temperature))
@@ -166,6 +167,11 @@ def _fill_section_tables(tables, result, config, selected, throat, paths):
         if peak is not None:
             following = path[peak["coolant_flow_order"]]
             keep.add(min(peak["i"], following["i"]))
+    while len(keep) < min(SECTION_COUNT, len(segments)):
+        keep.add(max(
+            segments.keys() - keep,
+            key=lambda index: min(abs(index - other) for other in keep),
+        ))
     _fill_table(tables[8], 2, [
         (index, r["coolant_segment_Re"], r["coolant_segment_relative_roughness"],
          r["coolant_segment_Re_limit"], r["coolant_segment_friction_factor"], length,
@@ -439,13 +445,6 @@ def _scheme(result, config, throat, selected):
                       textcoords="offset points", ha="center", fontsize=7)
     if result.passage_type is None:
         return _save_figure(mesh)
-    if result.coolant:
-        extent = axes.get_ylim()[1]
-        for index, path in enumerate(coolant_paths(result.rows)):
-            start, end = (1000 * row["x_m"] for row in (path[0], path[-1]))
-            vertical = (0.32 if index == 0 else -0.32) * extent
-            axes.annotate("", (end, vertical), (start, vertical),
-                          arrowprops={"arrowstyle": "->", "color": "#557755", "linewidth": 0.9})
     passage = build_passage_figure(config["cooling"], throat)
     page = Image.new("RGB", (1433, 794), "white")
     for figure, y, limit in ((passage, 8, (555, 240)), (mesh, 249, (1393, 535))):
@@ -468,7 +467,11 @@ def _profile(rows, paths, series, title, unit, dimensions, *, scale=1):
                 axes.plot(x, y, label=name if number == 0 else None, color=color,
                           linestyle="-" if number == 0 else "--", linewidth=1.6)
     if axes.lines:
-        axes.legend(loc="upper center", bbox_to_anchor=(0.5, -0.15), ncol=len(series), fontsize=8,
+        changes = [row["x_m"] for row in rows if "смена числа рёбер" in row["point"]]
+        for index, x in enumerate(changes):
+            axes.axvline(x, color="#666666", linestyle=":", linewidth=0.85,
+                         label="Смена числа рёбер" if index == 0 else None)
+        axes.legend(loc="upper center", bbox_to_anchor=(0.5, -0.15), ncol=len(series) + bool(changes), fontsize=8,
                     frameon=False)
         axes.set_ylim(bottom=min(0, axes.get_ylim()[0]))
     else:
@@ -510,7 +513,14 @@ def write_word_report(path, result, config):
             _fill_section_tables(tables, result, config, selected, throat, paths)
             _fill_paragraphs(body, result, config, throat)
             unused_notes = [body[96], body[309]]
+            first_section_caption = body[129]
             _add_equation_results(body, rows[0], paths)
+            note = OxmlElement("w:p")
+            first_section_caption.addprevious(note)
+            Paragraph(note, None).add_run(
+                f"В таблицах приведены только основные сечения. "
+                f"Расчёт выполнен по всем {len(rows)} сечениям."
+            )
             for paragraph in unused_notes:
                 body.remove(paragraph)
             rebuild_contents(body)
