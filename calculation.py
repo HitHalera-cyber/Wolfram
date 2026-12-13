@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
+from zipfile import BadZipFile
 
 from Soplo_Table import DATA_DIR, TABLE_FILENAME
 from sections.config import validate_config
@@ -73,6 +74,7 @@ class CalculationResult(CalculationGeometry):
     mesh_plot_path: Path | None
     coolant_temperature_limit_k: float | None = None
     cooling_circuits: tuple[CoolingCircuitResult, ...] = ()
+    word_path: Path | None = None
 
     @property
     def coolant_supply_insufficient(self):
@@ -151,6 +153,18 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
     excel = output_dir / excel_name if excel_name else None
     if excel is not None and (excel.suffix.lower() != ".xlsx" or excel.resolve() in inputs | {output.resolve()}):
         raise ValueError("Для отчёта Excel укажи отдельный выходной файл .xlsx.")
+    word_name = config["files"].get("word_report")
+    word = output_dir / word_name if word_name else None
+    template_name = config["files"].get("word_template") if word else None
+    template = None
+    if template_name:
+        template_root = Path(config_path).resolve().parent if config_path is not None else output_dir
+        template = (template_root / template_name).resolve()
+        if template.suffix.lower() != ".docx" or not template.is_file():
+            raise ValueError(f"В files.word_template укажи существующий шаблон .docx. Файл: {template}")
+    if word is not None and (word.suffix.lower() != ".docx" or
+                             word.resolve() in inputs | {output.resolve(), excel, plot, template}):
+        raise ValueError("Для отчёта Word укажи отдельный выходной файл .docx.")
     radiation = config.get("radiation")
     coolant_result = None
     thermal_summary = None
@@ -329,7 +343,7 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
     if plot is not None:
         save_mesh_plot(plot, contour, rows, boundaries=boundaries, inlet=inlet)
 
-    return CalculationResult(
+    result = CalculationResult(
         chamber=chamber, contour=contour, rows=rows, boundaries=boundaries, passage_type=passage_type,
         inlet=inlet.copy() if inlet is not None else None, coolant=coolant_result, thermal=thermal_summary,
         chamber_radiative_flux_w_m2=chamber_radiative_flux, head_note=head_note,
@@ -337,4 +351,16 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
         excel_path=excel.resolve() if excel is not None else None,
         mesh_plot_path=plot.resolve() if plot is not None else None,
         coolant_temperature_limit_k=coolant_limit, cooling_circuits=circuits,
+        word_path=word.resolve() if word is not None else None,
     )
+    if word is not None:
+        from docx.opc.exceptions import PackageNotFoundError
+        from sections.word_report import write_word_report
+
+        try:
+            write_word_report(result.word_path, result, config, method_notes, template=template)
+        except (BadZipFile, KeyError, PackageNotFoundError) as error:
+            if template is None:
+                raise
+            raise ValueError(f"Не удалось использовать шаблон Word: {template.name}. {error}") from error
+    return result

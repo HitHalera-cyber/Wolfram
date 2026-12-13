@@ -129,7 +129,7 @@ def _write_profiles(book, rows, paths, boundaries):
         sheet.add_chart(chart, f"N{2 + 23 * index}")
 
 
-def _variant_inputs(config, chamber, coolant_inlet):
+def variant_inputs(config, chamber, coolant_inlet):
     operating = config["operating"]
     cooling = config.get("cooling", {})
     inlet = cooling.get("inlet", {})
@@ -241,7 +241,7 @@ def write_cooling_workbook(path, rows, chamber_pressure_pa, *, checks=(), bounda
     if config is not None and chamber is not None:
         inputs = _write_sheet(
             book, "Исходные данные", ("Раздел", "Параметр", "Обозначение", "Ед.", "Значение"),
-            _variant_inputs(config, chamber, flow[0]),
+            variant_inputs(config, chamber, flow[0]),
         )
         inputs.column_dimensions["A"].width = 28
         inputs.column_dimensions["B"].width = 37

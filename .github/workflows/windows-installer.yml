@@ -68,7 +68,7 @@ jobs:
             $app = Start-Process (Join-Path $installDir "Wolfram.exe") -Wait -PassThru -ArgumentList "--self-test `"$reportDir`""
             if (Test-Path "$reportDir/smoke-test.log") { Get-Content "$reportDir/smoke-test.log" }
             if ($app.ExitCode -ne 0) { throw "Wolfram exit code: $($app.ExitCode)" }
-            foreach ($name in @("sections_variant.csv", "cooling_report.xlsx", "mesh_profile.png")) {
+            foreach ($name in @("sections_variant.csv", "cooling_report.xlsx", "cooling_report.docx", "mesh_profile.png")) {
               if (-not (Test-Path (Join-Path $reportDir $name))) { throw "Missing $name" }
             }
           } finally {

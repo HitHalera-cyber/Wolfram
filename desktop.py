@@ -192,6 +192,8 @@ FORM = (
         ("Имена отчётов", "files", (
             Field("output", "Таблица сечений · CSV", str),
             Field("excel_report", "Отчёт · XLSX", str, required=False),
+            Field("word_report", "Отчёт · DOCX", str, required=False),
+            Field("word_template", "Шаблон Word · DOCX", str, required=False),
             Field("mesh_plot", "График сетки · PNG", str, required=False),
         )),
     )),
@@ -277,6 +279,8 @@ class DesktopApp:
         self.busy_buttons = []
         self.near_wall_excess = tk.StringVar(value="Горючее")
         self.plot_canvas = None
+        self.passage_frame = None
+        self.passage_canvas = None
         self.geometry_is_current = False
         self.title = tk.StringVar()
         self.folder = tk.StringVar(value=str(self.source_path.parent))
@@ -407,7 +411,7 @@ class DesktopApp:
         self.checks.pack(fill="both", expand=True)
         actions = ttk.Frame(self.results, padding=(0, 12, 0, 0))
         actions.pack(fill="x")
-        for key, label in (("excel_path", "Открыть Excel"), ("csv_path", "Открыть CSV"),
+        for key, label in (("excel_path", "Открыть Excel"), ("word_path", "Открыть Word"), ("csv_path", "Открыть CSV"),
                            ("mesh_plot_path", "Открыть график сетки")):
             button = ttk.Button(actions, text=label, state="disabled", command=lambda name=key: self.open_report(name))
             button.pack(side="left", padx=(0, 8))
@@ -420,6 +424,8 @@ class DesktopApp:
         for value in self.core_values.values():
             value.set("—")
         self.reset_geometry_plot()
+        self.passage_frame = None
+        self.passage_canvas = None
         for page, tab, groups, one_column in self.form_tabs:
             for child in tab.winfo_children():
                 child.destroy()
@@ -478,6 +484,16 @@ class DesktopApp:
                         variable.trace_add("write", self.invalidate_geometry)
                     if path == "cooling" and field.key == "passage_type":
                         variable.trace_add("write", self.refresh_passage)
+                if path == "cooling":
+                    button = ttk.Button(group, text="Построить сечение тракта", command=self.start_geometry_preview)
+                    button.grid(row=len(fields), columnspan=2, sticky="w", pady=(8, 0))
+                    self.busy_buttons.append(button)
+                    self.passage_frame = ttk.Frame(group)
+                    self.passage_frame.grid(row=len(fields) + 1, columnspan=2, sticky="ew")
+                if path == "files":
+                    template_button = ttk.Button(group, text="Выбрать шаблон Word…", command=self.choose_word_template)
+                    template_button.grid(row=len(fields), columnspan=2, sticky="w", pady=(8, 0))
+                    self.busy_buttons.append(template_button)
                 if path == "operating":
                     buttons = ttk.Frame(group)
                     buttons.grid(row=len(fields), columnspan=2, sticky="w", pady=(8, 0))
@@ -656,6 +672,9 @@ class DesktopApp:
         self.fields["operating.mixture_ratio"][3].configure(state="disabled" if directive else "normal")
 
     def reset_geometry_plot(self):
+        if self.passage_canvas is not None:
+            self.passage_canvas.get_tk_widget().destroy()
+            self.passage_canvas = None
         if self.plot_canvas is not None:
             self.plot_canvas.get_tk_widget().pack_forget()
             self.plot_toolbar.pack_forget()
@@ -691,6 +710,17 @@ class DesktopApp:
         self.plot_toolbar.pack(side="bottom", fill="x")
         self.plot_canvas.get_tk_widget().pack(fill="both", expand=True)
         self.plot_canvas.draw()
+        if self.passage_frame is not None and geometry.passage_type is not None:
+            from sections.passage_plot import build_passage_figure
+
+            if self.passage_canvas is not None:
+                self.passage_canvas.get_tk_widget().destroy()
+            throat = min(geometry.rows, key=lambda row: row["D_m"])
+            figure = build_passage_figure(self.geometry_config["cooling"], throat)
+            figure.set_size_inches(4.0, 2.2)
+            self.passage_canvas = FigureCanvasTkAgg(figure, master=self.passage_frame)
+            self.passage_canvas.get_tk_widget().pack(fill="x", expand=True)
+            self.passage_canvas.draw()
         self.geometry_is_current = True
 
     def refresh_passage(self, *_):
@@ -850,12 +880,22 @@ class DesktopApp:
         if folder:
             self.folder.set(folder)
 
+    def choose_word_template(self):
+        filename = filedialog.askopenfilename(parent=self.root, title="Шаблон отчёта Word",
+                                             filetypes=[("Документы Word", "*.docx")])
+        if filename:
+            self.fields["files.word_template"][1].set(filename)
+            report = self.fields["files.word_report"][1]
+            if not report.get().strip():
+                report.set("cooling_report.docx")
+
     def start_geometry_preview(self):
         try:
             config = self.draft().unwrap()
         except ValueError as error:
             self.show_error(error)
             return
+        self.geometry_config = config
         self.preview_job = True
         self.set_running(True)
         self.status.set("Расчёт ядра и построение контура…")
@@ -874,6 +914,7 @@ class DesktopApp:
             self.show_error(error)
             return
         self.clear_results()
+        self.geometry_config = config
         self.preview_job = False
         self.set_running(True)
         self.status.set("Выполняется расчёт…")
@@ -1010,18 +1051,22 @@ def verify_packaged_app(directory):
         app.fields[WALL_CP_FLAG][1].set(True)
         if "operating.use_directive_core" in app.fields:
             app.fields["operating.use_directive_core"][3].invoke()
-        result = run_desktop_calculation(app.draft().unwrap(), output_dir=directory, config_path=source)
+        app.fields["files.word_report"][1].set("cooling_report.docx")
+        app.geometry_config = app.draft().unwrap()
+        result = run_desktop_calculation(app.geometry_config, output_dir=directory, config_path=source)
         wall_cp = {row["near_wall_cp_at_wall_J_kg_K"] for row in result.rows}
         if len(wall_cp) < 2 or not all(math.isfinite(cp) and cp > 0 for cp in wall_cp):
             raise RuntimeError("The equilibrium wall heat capacity did not vary across the sections.")
         app.show_geometry(result)
+        if app.passage_canvas is None:
+            raise RuntimeError("The cooling passage diagram was not constructed.")
         app.show_results(result)
         from numpy import __version__ as numpy_version
         from numpy._core._multiarray_umath import __cpu_baseline__
 
         if sys.platform == "win32" and set(__cpu_baseline__) - {"SSE", "SSE2", "SSE3"}:
             raise RuntimeError(f"NumPy requires a newer CPU baseline: {__cpu_baseline__}")
-        for report in (result.csv_path, result.excel_path, result.mesh_plot_path):
+        for report in (result.csv_path, result.excel_path, result.mesh_plot_path, result.word_path):
             if report is None or not report.is_file() or report.stat().st_size == 0:
                 raise RuntimeError(f"Missing report: {report}")
         if result.thermal is None or len(result.checks) != 4:
@@ -1049,7 +1094,7 @@ def verify_packaged_app(directory):
             raise RuntimeError("The dual-feed variant did not preserve the feed conditions.")
         app.show_results(split_result)
         log.write_text(
-            f"PASS: {len(result.rows)} sections, CSV, XLSX and PNG generated.\n"
+            f"PASS: {len(result.rows)} sections, CSV, XLSX, DOCX and PNG generated.\n"
             f"PASS: dual feed with {len(split_result.cooling_circuits)} independent circuits.\n"
             f"NumPy {numpy_version}, CPU baseline: {', '.join(__cpu_baseline__)}\n",
             encoding="utf-8",

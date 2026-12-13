@@ -14,6 +14,8 @@ datas.extend(collect_data_files(
     includes=["_version.py", "f.inp", "f.out", "temp.dat", "thermo.lib", "trans.lib"],
 ))
 
+datas.extend(collect_data_files("docx", includes=["templates/*", "templates/**/*"]))
+
 analysis = Analysis(
     [str(root / "desktop.py")],
     pathex=[str(root)],

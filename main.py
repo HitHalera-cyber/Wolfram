@@ -100,6 +100,8 @@ def _print_result(result: CalculationResult):
                   f"{check.limit:g} {check.unit} не соблюдён. Первое нарушение по ходу охладителя "
                   f"в сечении {row['i']} (x={row['x_m']:.4f} м).")
     print(f"Таблица: {result.csv_path}")
+    if result.word_path is not None:
+        print(f"Отчёт Word: {result.word_path}")
     if result.excel_path is not None:
         print(f"Отчёт Excel: {result.excel_path}")
     if result.mesh_plot_path is not None:
