@@ -22,7 +22,7 @@ from scipy.interpolate import PchipInterpolator
 from .cooling import coolant_paths
 from .mesh_plot import build_mesh_figure
 from .passage_plot import build_passage_figure
-from .word_contents import DOCUMENT_XML, W, rebuild_contents
+from .word_contents import DOCUMENT_XML, STYLES_XML, W, format_contents_styles, rebuild_contents
 
 
 TEMPLATE = Path(__file__).with_name("word_template.docx")
@@ -320,11 +320,10 @@ def _fill_paragraphs(body, result, config, throat):
         (304, ""),
         (310, "Итоговый расчёт температуры огневой стенки"),
         (314, "Результаты приведены в таблице"),
-        (351, "Вывод"),
     ):
         texts = body[position].iter(W + "t")
         next(texts).text = title
-        if position in (300, 310, 351):
+        if position in (300, 310):
             for text in texts:
                 text.text = ""
     next(n for n in body[306].iter(W + "t") if n.text and n.text.startswith(" – ")).text = (
@@ -408,10 +407,21 @@ def _format_body(body):
                     if node.text and node.text.startswith(" – "):
                         node.text = node.text.replace(" – ", " — ", 1)
         elif text and style is None and not is_equation:
-            paragraph.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
-            layout.first_line_indent = Cm(1.25)
+            if paragraph.alignment is None:
+                paragraph.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+            if layout.first_line_indent is None:
+                layout.first_line_indent = Cm(1.25)
         elif style in {"a", "1", "2", "a5"}:
             layout.keep_with_next = True
+
+
+def _format_table_rows(tables):
+    for table, header_count in zip(tables, (1, 2, 1, 2, 2, 2, 2, 2, 2), strict=True):
+        for index, row in enumerate(table.tr_lst):
+            properties = row.get_or_add_trPr()
+            properties.insert_element_before(OxmlElement("w:cantSplit"), "w:trHeight", "w:tblHeader", "w:trPrChange")
+            if index < header_count:
+                properties.insert_element_before(OxmlElement("w:tblHeader"), "w:trPrChange")
 
 
 def _fit_coolant_table(body, table):
@@ -567,6 +577,12 @@ def write_word_report(path, result, config):
             rebuild_contents(body)
             _fit_coolant_table(body, tables[5])
             _format_body(body)
+            _format_table_rows(tables)
+            styles = parse_xml(template.read(STYLES_XML))
+            format_contents_styles(styles)
+            replacements[STYLES_XML] = etree.tostring(
+                styles, encoding="UTF-8", xml_declaration=True, standalone=True,
+            )
             replacements[DOCUMENT_XML] = etree.tostring(
                 document, encoding="UTF-8", xml_declaration=True, standalone=True,
             )
