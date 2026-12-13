@@ -196,6 +196,7 @@ def variant_inputs(config, chamber, coolant_inlet):
             ("Тип тракта", "", "", passage_names[passage]),
             ("Высота тракта", "h", "мм", cooling.get("channel_height_mm")),
             ("Толщина огневой стенки", "δ_ст", "мм", cooling.get("wall_mm")),
+            ("Толщина наружной стенки", "δ_нар", "мм", cooling.get("outer_wall_mm")),
             ("Толщина ребра или листа", "δ_р", "мм", cooling.get("rib_thickness_mm") if ribbed else None),
             ("Минимальный шаг у критики", "t_N,min", "мм", cooling.get("throat_min_pitch_mm") if ribbed else None),
             ("Предельный шаг", "t_N,max", "мм", cooling.get("max_pitch_mm") if ribbed else None),

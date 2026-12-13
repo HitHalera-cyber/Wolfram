@@ -81,6 +81,27 @@ jobs:
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
-          name: Q.cold-Word-example
+          name: Q.cold-Word-generated
           path: ${{ runner.temp }}/Q.cold smoke reports/cooling_report.docx
+          if-no-files-found: error
+
+  word-example:
+    needs: installer
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Q.cold-Word-generated
+          path: word-example
+      - name: Install report pagination tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libreoffice-writer poppler-utils fonts-crosextra-carlito fonts-liberation python3-lxml
+      - name: Fill Word preview page numbers
+        run: /usr/bin/python3 -m sections.word_contents word-example/cooling_report.docx
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Q.cold-Word-example
+          path: word-example/cooling_report.docx
           if-no-files-found: error

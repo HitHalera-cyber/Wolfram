@@ -94,7 +94,9 @@ def validate_config(config):
         return config
 
     _fields(cooling, "cooling", arrays="sections", numbers="wall_mm channel_height_mm",
-            optional_strings="passage_type")
+            optional_strings="passage_type", optional_numbers="outer_wall_mm")
+    if "outer_wall_mm" in cooling and cooling["outer_wall_mm"] <= 0:
+        raise ValueError("Толщина наружной стенки должна быть больше нуля.")
     passage_type = cooling.get("passage_type", "rectangular")
     if passage_type not in ("rectangular", "corrugated", "annular"):
         raise ValueError('Для cooling.passage_type выбери "rectangular", "corrugated" или "annular".')

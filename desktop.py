@@ -131,6 +131,7 @@ FORM = (
         ("Геометрия тракта", "cooling", (
             Field("passage_type", "Тип тракта", choices=PASSAGES, default="Прямоугольные рёбра"),
             Field("wall_mm", "Толщина огневой стенки δ_ст, мм"),
+            Field("outer_wall_mm", "Толщина наружной стенки, мм", required=False),
             Field("channel_height_mm", "Высота канала или зазора h, мм"),
             Field("rib_thickness_mm", "Толщина ребра или листа δ_р, мм"),
             Field("throat_min_pitch_mm", "Шаг в критическом сечении t_N,min, мм"),
@@ -1102,6 +1103,7 @@ def verify_packaged_app(directory):
         if app.word_export_path != word_path:
             raise RuntimeError("The Word report could not be exported from the results.")
         from docx import Document
+        from docx.oxml.ns import qn
 
         word_report = Document(word_path)
         if any("{{" in paragraph.text for paragraph in word_report.paragraphs):
@@ -1109,6 +1111,18 @@ def verify_packaged_app(directory):
         report_tables = word_report.tables
         if len(report_tables) != 9 or not 2 < len(report_tables[1].rows) <= 13:
             raise RuntimeError("The original Word tables or shortened section list were lost.")
+        if report_tables[2].rows[-2].cells[-1].text != "4":
+            raise RuntimeError("The Word report omitted the outer wall thickness.")
+        content_fields = [
+            field for field in word_report._element.iter(qn("w:fldSimple"))
+            if field.get(qn("w:instr"), "").strip().startswith("PAGEREF ")
+        ]
+        if len(content_fields) < 15 or any(field.get(qn("w:dirty")) != "true" for field in content_fields):
+            raise RuntimeError("The Word contents lack updatable page references.")
+        section = word_report.sections[-1]
+        table_width = sum(column.width for column in report_tables[5].columns)
+        if table_width > section.page_width - section.left_margin - section.right_margin:
+            raise RuntimeError("The coolant table exceeds the Word page width.")
         temperature_rows = report_tables[6].rows[2:]
         if not temperature_rows or any(
             not all(cell.text and cell.text != "—" for cell in row.cells[2:]) for row in temperature_rows

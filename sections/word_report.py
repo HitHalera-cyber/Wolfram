@@ -7,6 +7,7 @@ import re
 from tempfile import NamedTemporaryFile
 from zipfile import ZipFile, ZIP_DEFLATED
 
+from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement, parse_xml
 from docx.shared import Cm, Pt
@@ -19,11 +20,10 @@ from PIL import Image
 from .cooling import coolant_paths
 from .mesh_plot import build_mesh_figure
 from .passage_plot import build_passage_figure
+from .word_contents import DOCUMENT_XML, W, rebuild_contents, refresh_contents_pages
 
 
 TEMPLATE = Path(__file__).with_name("word_template.docx")
-DOCUMENT_XML = "word/document.xml"
-W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 SLOT = re.compile(r"\{\{([a-z_0-9]+)\}\}")
 PASSAGE_NAMES = {
     "rectangular": "прямоугольные рёбра",
@@ -94,7 +94,7 @@ def _selected_sections(result, throat, paths):
     return [row for row in rows if row["i"] in chosen]
 
 
-def _fill_section_tables(tables, result, selected, throat, paths):
+def _fill_section_tables(tables, result, config, selected, throat, paths):
     _fill_table(tables[1], 2, [
         (r["i"], r["x_m"], r["D_m"], r["D_over_D_throat"], r["F_m2"], r["F_over_F_throat"],
          r["dx_to_next_m"], r["ds_to_next_m"], r["wall_area_to_next_m2"],
@@ -125,6 +125,7 @@ def _fill_section_tables(tables, result, selected, throat, paths):
         for r in selected
     ])
     temperatures = tables[6]
+    layer_temperature = config.get("cooling", {}).get("near_wall_layer", {}).get("temperature_k")
     grid = temperatures.find(W + "tblGrid")
     grid.append(deepcopy(grid[-1]))
     for row_index, row in enumerate(temperatures.findall(W + "tr")):
@@ -138,10 +139,10 @@ def _fill_section_tables(tables, result, selected, throat, paths):
             if child.tag != W + "pPr":
                 paragraph.remove(child)
         node = etree.SubElement(etree.SubElement(paragraph, W + "r"), W + "t")
-        node.text = ("T₀г", "К")[row_index] if row_index < 2 else ""
+        node.text = ("T₀г, газ у стенки", "К")[row_index] if row_index < 2 else ""
         row.append(cell)
     _fill_table(temperatures, 2, [
-        (r["i"], r["x_m"], r.get("wall_gas_side_T_K"), r.get("near_wall_layer_T_K"))
+        (r["i"], r["x_m"], r.get("wall_gas_side_T_K"), r.get("near_wall_layer_T_K", layer_temperature))
         for r in selected
     ])
     _fill_table(tables[7], 2, [
@@ -202,10 +203,30 @@ def _fill_inputs(tables, result, config, throat):
         if inlet_pressure is not None else None,
     )
     _fill_table(tables[0], 1, [(v,) for v in values], (4,))
+    input_rows = tables[0].findall(W + "tr")
+    previous = input_rows[21]
+    for label, symbol, value in (
+        ("Число Прандтля пристеночного газа", "Pr", layer.get("prandtl")),
+        ("Коэффициент неизобаричности", "ε", layer.get("nonisobaric_factor")),
+    ):
+        row = deepcopy(input_rows[1])
+        for item in row.iter():
+            for attribute in tuple(item.attrib):
+                if etree.QName(attribute).localname in {"paraId", "textId"}:
+                    del item.attrib[attribute]
+        for cell, content in zip(row.findall(W + "tc"), ("", label, symbol, "—", _value(value)), strict=True):
+            texts = list(cell.iter(W + "t"))
+            texts[0].text = content
+            for node in texts[1:]:
+                node.text = ""
+        previous.addnext(row)
+        previous = row
+    for index, row in enumerate(tables[0].findall(W + "tr")[1:], 1):
+        next(row.find(W + "tc").iter(W + "t")).text = str(index)
     ribbed = "rib_count" in throat
     passage_values = (
         PASSAGE_NAMES.get(result.passage_type), cooling.get("channel_height_mm"), cooling.get("wall_mm"),
-        cooling.get("rib_thickness_mm") if ribbed else None, None, 0 if ribbed else None,
+        cooling.get("rib_thickness_mm") if ribbed else None, cooling.get("outer_wall_mm"), 0 if ribbed else None,
     )
     _fill_table(tables[2], 1, [(v,) for v in passage_values], (1,))
 
@@ -233,21 +254,14 @@ def _fill_paragraphs(body, result, config, throat):
         outlet = result.thermal.outlet_temperature_k if result.thermal else None
         coolant_temperature = f"Расчётная температура охладителя на выходе составляет {_value(outlet)} К."
     values = {
-        "value_note": (
-            "Таблицы, графики и расчётные значения после формул относятся к текущему варианту. "
-            "Числовые подстановки внутри исходных формул MathType иллюстрируют методику. "
-            "Прочерк означает, что показатель отсутствует в результатах выбранного режима."
-        ),
+        "value_note": "",
+        "first_approximation": "",
         "coolant_temperature": coolant_temperature,
         "cold_wall_limit": "Допустимая температура огневой стенки со стороны охладителя составляет "
                            f"{_value(cooling.get('limits', {}).get('wall_coolant_max_k'))} К.",
-        "first_approximation": (
-            "Температура T₀г задана для пристеночного газа. Температура огневой стенки "
-            "со стороны газа получена из стационарного теплового баланса Q.cold."
-        ),
         "passage": PASSAGE_NAMES.get(result.passage_type),
         "wall_choice": f"равной {_value(cooling.get('wall_mm'))} мм",
-        "outer_wall_choice": "равной — мм",
+        "outer_wall_choice": f"равной {_value(cooling.get('outer_wall_mm'))} мм",
         "rib_choice": f"назначаем её {_value(cooling.get('rib_thickness_mm') if 'rib_count' in throat else None)} мм",
         "height_choice": f"назначаем её равной {_value(cooling.get('channel_height_mm'))} мм",
         "angle_choice": "назначаем 0 градусов" if "rib_count" in throat else "не задаём",
@@ -286,13 +300,14 @@ def _fill_paragraphs(body, result, config, throat):
             node.text = SLOT.sub(lambda match: _value(values[match[1]]), node.text)
     for position, title in (
         (300, "Температура пристеночного газа и огневой стенки"),
-        (304, "Соотношение приведено для первого приближения по исходной методике. "),
+        (304, ""),
         (310, "Итоговый расчёт температуры огневой стенки"),
-        (314, "Результаты расчёта теплового баланса Q.cold представлены в таблице"),
+        (314, "Результаты приведены в таблице"),
+        (351, "Вывод"),
     ):
         texts = body[position].iter(W + "t")
         next(texts).text = title
-        if position in (300, 310):
+        if position in (300, 310, 351):
             for text in texts:
                 text.text = ""
     next(n for n in body[306].iter(W + "t") if n.text and n.text.startswith(" – ")).text = (
@@ -323,7 +338,7 @@ def _add_equation_results(body, row, paths):
         equation._p.addnext(answer)
         amount = f"{_value(value)} {units}".strip()
         Paragraph(answer, None).add_run(
-            f"Для сечения {row['i']} получено {label} = {amount}."
+            f"Сечение {row['i']}. {label} = {amount}."
         )
     if paths:
         # Match the inlet-pressure equation by its order after the last table.
@@ -335,7 +350,7 @@ def _add_equation_results(body, row, paths):
         )
         answer = OxmlElement("w:p")
         equation.addnext(answer)
-        Paragraph(answer, None).add_run(f"В текущем варианте задано давление {answers}.")
+        Paragraph(answer, None).add_run(f"Давление на входе. {answers}.")
 
 
 def _format_body(body):
@@ -362,6 +377,8 @@ def _format_body(body):
         layout.line_spacing = 1.5
         layout.space_before = Pt(0)
         layout.space_after = Pt(0)
+        if text == "Введение":
+            layout.page_break_before = True
         if is_figure or is_caption:
             paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
             layout.left_indent = layout.right_indent = layout.first_line_indent = Pt(0)
@@ -378,6 +395,32 @@ def _format_body(body):
             layout.first_line_indent = Cm(1.25)
         elif style in {"a", "1", "2", "a5"}:
             layout.keep_with_next = True
+
+
+def _fit_coolant_table(body, table):
+    section = body.find(W + "sectPr")
+    margin = section.find(W + "pgMar")
+    width = int(section.find(W + "pgSz").get(W + "w"))
+    available = width - int(margin.get(W + "left")) - int(margin.get(W + "right"))
+    columns = table.findall(f"{W}tblGrid/{W}gridCol")
+    widths = [int(column.get(W + "w")) for column in columns]
+    target = [width * available // sum(widths) for width in widths]
+    for column, width in zip(columns, target, strict=True):
+        column.set(W + "w", str(width))
+    properties = table.tblPr
+    properties.find(W + "tblW").set(W + "w", str(sum(target)))
+    properties.get_or_add_jc().val = WD_TABLE_ALIGNMENT.CENTER
+    properties.get_or_add_tblLayout().type = "fixed"
+    for row in table.findall(W + "tr"):
+        for cell, width in zip(row.findall(W + "tc"), target, strict=True):
+            cell.find(f"{W}tcPr/{W}tcW").set(W + "w", str(width))
+            for shape in cell.xpath('.//*[local-name()="shape"]'):
+                dimensions = re.fullmatch(r"width:([\d.]+)pt;height:([\d.]+)pt", shape.get("style", ""))
+                if dimensions:
+                    current, height = map(float, dimensions.groups())
+                    maximum = width / 20 - 6
+                    if current > maximum:
+                        shape.set("style", f"width:{maximum:.2f}pt;height:{height * maximum / current:.2f}pt")
 
 
 def _save_figure(figure):
@@ -464,15 +507,21 @@ def write_word_report(path, result, config):
             body = document.find(W + "body")
             tables = body.findall(W + "tbl")
             _fill_inputs(tables, result, config, throat)
-            _fill_section_tables(tables, result, selected, throat, paths)
+            _fill_section_tables(tables, result, config, selected, throat, paths)
             _fill_paragraphs(body, result, config, throat)
+            unused_notes = [body[96], body[309]]
             _add_equation_results(body, rows[0], paths)
+            for paragraph in unused_notes:
+                body.remove(paragraph)
+            rebuild_contents(body)
+            _fit_coolant_table(body, tables[5])
             _format_body(body)
             replacements[DOCUMENT_XML] = etree.tostring(
                 document, encoding="UTF-8", xml_declaration=True, standalone=True,
             )
             for name in template.namelist():
                 report.writestr(name, replacements[name] if name in replacements else template.read(name))
+        refresh_contents_pages(temporary)
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
