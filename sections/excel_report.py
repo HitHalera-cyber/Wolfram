@@ -13,18 +13,20 @@ from .cooling import coolant_paths
 def _write_sheet(book, title, headers, records):
     sheet = book.create_sheet(title)
     sheet.append(headers)
-    for record in records:
-        sheet.append([
+    for row_index, record in enumerate(records, 2):
+        values = [
             None if value == "" else
             int(value) if isinstance(value, Integral) else
             float(value) if isinstance(value, Real) else value
             for value in record
-        ])
-        for cell in sheet[sheet.max_row]:
-            if isinstance(cell.value, str):
+        ]
+        sheet.append(values)
+        for column, value in enumerate(values, 1):
+            cell = sheet.cell(row_index, column)
+            if isinstance(value, str):
                 cell.data_type = "s"
-            elif isinstance(cell.value, float):
-                cell.number_format = "0.0000" if abs(cell.value) >= 0.001 else "0.0000E+00"
+            elif isinstance(value, float):
+                cell.number_format = "0.0000" if abs(value) >= 0.001 else "0.0000E+00"
     for cell in sheet[1]:
         cell.fill = PatternFill(fill_type="solid", fgColor="19344B")
         cell.font = Font(color="FFFFFF", bold=True)

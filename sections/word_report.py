@@ -22,7 +22,7 @@ from scipy.interpolate import PchipInterpolator
 from .cooling import coolant_paths
 from .mesh_plot import build_mesh_figure
 from .passage_plot import build_passage_figure
-from .word_contents import DOCUMENT_XML, W, rebuild_contents, refresh_contents_pages
+from .word_contents import DOCUMENT_XML, W, rebuild_contents
 
 
 TEMPLATE = Path(__file__).with_name("word_template.docx")
@@ -306,6 +306,15 @@ def _fill_paragraphs(body, result, config, throat):
     for node in body.iter(W + "t"):
         if node.text and "{{" in node.text:
             node.text = SLOT.sub(lambda match: _value(values[match[1]]), node.text)
+    if pressure_check is not None:
+        texts = list(body[356].iter(W + "t"))
+        verdict = "Предел превышен." if pressure_check.first_exceeded else "Предел соблюдён."
+        texts[0].text = (
+            f"Максимальные потери давления составили {_value(pressure_check.maximum)}% "
+            f"от давления в камере сгорания. Заданный предел — {_value(pressure_check.limit)}%. {verdict}"
+        )
+        for node in texts[1:]:
+            node.text = ""
     for position, title in (
         (300, "Температура пристеночного газа и огневой стенки"),
         (304, ""),
@@ -563,8 +572,6 @@ def write_word_report(path, result, config):
             )
             for name in template.namelist():
                 report.writestr(name, replacements[name] if name in replacements else template.read(name))
-        if not refresh_contents_pages(temporary):
-            raise RuntimeError("Не удалось определить страницы содержания. Проверь доступность LibreOffice или Microsoft Word.")
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)

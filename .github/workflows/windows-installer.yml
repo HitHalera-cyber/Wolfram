@@ -34,21 +34,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Package Q.cold
         run: python -m PyInstaller --noconfirm --clean packaging/wolfram.spec
-      - name: Bundle the report pagination engine
-        run: |
-          $msi = Join-Path $env:RUNNER_TEMP "LibreOffice.msi"
-          $image = Join-Path $env:RUNNER_TEMP "LibreOffice administrative image"
-          $release = "https://download.documentfoundation.org/libreoffice/stable/26.8.3/win/x86_64/LibreOffice_26.8.3_Win_x86-64.msi"
-          curl.exe --fail --location --retry 3 --output $msi $release
-          if ($LASTEXITCODE -ne 0) { throw "LibreOffice download failed" }
-          if ((Get-FileHash $msi -Algorithm SHA256).Hash -ne "0e6918c273eabbdbbd800ee0dacbbf130a14c13c2e4cec861b06dd59e015bf94") {
-            throw "LibreOffice installer checksum mismatch"
-          }
-          $extract = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/a `"$msi`" /qn TARGETDIR=`"$image`""
-          if ($extract.ExitCode -ne 0) { throw "LibreOffice extraction failed: $($extract.ExitCode)" }
-          $program = Get-ChildItem $image -Filter soffice.com -Recurse | Select-Object -First 1
-          if (-not $program) { throw "LibreOffice command-line executable missing" }
-          Copy-Item $program.Directory.Parent.FullName dist/Q.cold/_internal/word-layout -Recurse
       - name: Build installer
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
@@ -96,6 +81,27 @@ jobs:
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
-          name: Q.cold-Word-example
+          name: Q.cold-Word-generated
           path: ${{ runner.temp }}/Q.cold smoke reports/cooling_report.docx
+          if-no-files-found: error
+
+  word-example:
+    needs: installer
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Q.cold-Word-generated
+          path: word-example
+      - name: Install report pagination tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libreoffice-writer poppler-utils fonts-crosextra-carlito fonts-liberation python3-lxml
+      - name: Fill Word preview page numbers
+        run: /usr/bin/python3 packaging/cache_word_pages.py word-example/cooling_report.docx
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Q.cold-Word-example
+          path: word-example/cooling_report.docx
           if-no-files-found: error

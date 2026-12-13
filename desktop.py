@@ -1118,11 +1118,12 @@ def verify_packaged_app(directory):
             field for field in word_report._element.iter(qn("w:fldSimple"))
             if field.get(qn("w:instr"), "").strip().startswith("PAGEREF ")
         ]
-        if len(content_fields) < 15 or any(field.get(qn("w:dirty")) != "true" for field in content_fields):
+        contents = [node.text for node in word_report._element.iter(qn("w:instrText"))
+                    if node.text and node.text.strip().startswith("TOC ")]
+        if len(content_fields) < 15 or len(contents) != 1 or "\\h" in contents[0]:
             raise RuntimeError("The Word contents lack updatable page references.")
-        page_numbers = [field.find(".//" + qn("w:t")).text or "" for field in content_fields]
-        if not all(page.isdigit() for page in page_numbers) or len(set(page_numbers)) < 10:
-            raise RuntimeError("The exported Word contents have missing or invalid page numbers.")
+        if not any(node.get(qn("w:dirty")) == "true" for node in word_report._element.iter(qn("w:fldChar"))):
+            raise RuntimeError("The Word contents are not marked for update.")
         section = word_report.sections[-1]
         table_width = sum(column.width for column in report_tables[5].columns)
         if table_width > section.page_width - section.left_margin - section.right_margin:

@@ -1,5 +1,5 @@
 #define AppName "Q.cold"
-#define AppVersion "0.1.21"
+#define AppVersion "0.1.22"
 #ifndef AppFiles
   #define AppFiles "..\dist\Q.cold"
 #endif
@@ -21,7 +21,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir={#SetupOutput}
 OutputBaseFilename=Q.cold-Setup-{#AppVersion}-x64
 UninstallDisplayIcon={app}\Q.cold.exe
-Compression=lzma2/fast
+Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 

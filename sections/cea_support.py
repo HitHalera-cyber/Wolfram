@@ -142,7 +142,35 @@ def equilibrium_heat_capacity(operating, mixture_ratio):
         with _creation_lock:
             return solve(temperature, exclusions)
 
-    return heat_capacity
+    @lru_cache(maxsize=4096)
+    def interval(low, high):
+        first = heat_capacity(low)
+        last = heat_capacity(high)
+        middle = heat_capacity((low + high) / 2)
+        linear = abs(middle - (first + last) / 2) <= 2e-5 * middle
+        return first, last, linear
+
+    def interpolated_heat_capacity(temperature):
+        # Reuse an adaptive temperature grid across sections and balance iterations.
+        step = 24
+        low = 200 + (temperature - 200) // step * step
+        high = low + step
+        try:
+            while high - low > 0.125:
+                first, last, linear = interval(low, high)
+                if linear:
+                    return first + (last - first) * (temperature - low) / (high - low)
+                middle = (low + high) / 2
+                if temperature < middle:
+                    high = middle
+                else:
+                    low = middle
+        except ValueError:
+            # The requested point can be valid even when a grid endpoint is not.
+            pass
+        return heat_capacity(temperature)
+
+    return interpolated_heat_capacity
 
 
 def equilibrium_nozzle_sections(cea, pressure_pa, mixture_ratio, exit_pressure_pa):
