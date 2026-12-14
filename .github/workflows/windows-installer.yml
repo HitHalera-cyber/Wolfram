@@ -3,7 +3,7 @@ name: Windows installer
 on:
   workflow_dispatch:
   push:
-    branches: [main, codex/windows-build-check]
+    branches: [main, codex/windows-build-check] # Trigger this verification build
     paths:
       - ".github/workflows/windows-installer.yml"
       - "packaging/**"
