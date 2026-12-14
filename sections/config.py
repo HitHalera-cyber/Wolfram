@@ -73,7 +73,13 @@ def validate_config(config):
 
     geometry = table("geometry")
     _fields(geometry, "geometry", booleans="conical_contraction",
-            numbers="chamber_area_ratio characteristic_length_m chamber_rounding_ratio throat_rounding_ratio exit_angle_deg")
+            numbers="chamber_area_ratio chamber_rounding_ratio throat_rounding_ratio exit_angle_deg",
+            optional_numbers="characteristic_length_m cylindrical_length_m")
+    if "cylindrical_length_m" in geometry:
+        if geometry["cylindrical_length_m"] <= 0:
+            raise ValueError("Длина цилиндрического участка должна быть больше нуля.")
+    elif geometry.get("characteristic_length_m", 0) <= 0:
+        raise ValueError("Укажи положительную характеристическую длину L* или длину цилиндрического участка.")
     if geometry["conical_contraction"]:
         _fields(geometry, "geometry", numbers="contraction_angle_deg")
 

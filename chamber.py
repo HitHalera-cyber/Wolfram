@@ -32,11 +32,8 @@ def build_contour(throat_radius, exit_radius, exit_length, beta_m, beta_a, geome
     chamber_radius = throat_radius * math.sqrt(geometry["chamber_area_ratio"])
     upstream_round = chamber_radius * geometry["chamber_rounding_ratio"]
     throat_round = throat_radius * geometry["throat_rounding_ratio"]
-    characteristic_length = geometry["characteristic_length_m"]
-    if not (chamber_radius > throat_radius and min(
-        upstream_round, throat_round, characteristic_length
-    ) > 0):
-        raise ValueError("Проверь отношение площадей камеры, радиусы и приведённую длину.")
+    if not (chamber_radius > throat_radius and min(upstream_round, throat_round) > 0):
+        raise ValueError("Проверь отношение площадей камеры и радиусы скруглений.")
 
     radial_drop = chamber_radius - throat_radius
     total_round = upstream_round + throat_round
@@ -79,15 +76,22 @@ def build_contour(throat_radius, exit_radius, exit_length, beta_m, beta_a, geome
     if cone_length > 0:
         contraction.append((first_end, cone_end, cone, "начало конической вставки"))
     contraction.append((cone_end, throat_x_local, contraction_arc, "начало дуги горла"))
-    contraction_volume = sum(
-        quad(lambda x: math.pi * radius(x)**2, a, b)[0]
-        for a, b, radius, _ in contraction
-    )
-    chamber_length = (
-        characteristic_length * math.pi * throat_radius**2 - contraction_volume
-    ) / (math.pi * chamber_radius**2)
-    if chamber_length <= 0:
-        raise ValueError("При заданной приведённой длине цилиндрическая часть не помещается.")
+    chamber_length = geometry.get("cylindrical_length_m")
+    if chamber_length is None:
+        characteristic_length = geometry["characteristic_length_m"]
+        if not math.isfinite(characteristic_length) or characteristic_length <= 0:
+            raise ValueError("Характеристическая длина L* должна быть больше нуля.")
+        contraction_volume = sum(
+            quad(lambda x: math.pi * radius(x)**2, a, b)[0]
+            for a, b, radius, _ in contraction
+        )
+        chamber_length = (
+            characteristic_length * math.pi * throat_radius**2 - contraction_volume
+        ) / (math.pi * chamber_radius**2)
+        if chamber_length <= 0:
+            raise ValueError("При заданной приведённой длине цилиндрическая часть не помещается.")
+    elif not math.isfinite(chamber_length) or chamber_length <= 0:
+        raise ValueError("Длина цилиндрического участка должна быть больше нуля.")
 
     # Continue the throat arc to the table's initial expansion angle.
     # Interpret the table length as the total distance from throat to exit.

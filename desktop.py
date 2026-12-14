@@ -89,7 +89,8 @@ FORM = (
     ("Камера и сетка", (
         ("Геометрия камеры", "geometry", (
             Field("chamber_area_ratio", "Отношение площадей F_кс/F_кр"),
-            Field("characteristic_length_m", "Характеристическая длина L*, м"),
+            Field("characteristic_length_m", "Характеристическая длина L*, м", required=False),
+            Field("cylindrical_length_m", "Длина цилиндрического участка без сужения, м", required=False),
             Field("chamber_rounding_ratio", "Радиус скругления R_вх/r_кс"),
             Field("throat_rounding_ratio", "Радиус скругления R_кр/r_кр"),
             Field("conical_contraction", "Коническая вставка", choices={"Да": True, "Нет": False}),
