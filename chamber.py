@@ -42,9 +42,9 @@ def build_contour(throat_radius, exit_radius, exit_length, beta_m, beta_a, geome
     total_round = upstream_round + throat_round
     if geometry["conical_contraction"]:
         degrees = geometry["contraction_angle_deg"]
+        if not 0 < degrees <= 80:
+            raise ValueError("Угол входа должен быть больше 0° и не больше 80°.")
         angle = math.radians(degrees)
-        if not 50 <= degrees <= 80:
-            raise ValueError("Угол сужения должен быть в пределах 50–80°.")
         cone_drop = radial_drop - (1 - math.cos(angle)) * total_round
         if cone_drop < 0:
             raise ValueError("Коническая вставка имеет отрицательную длину. Проверь геометрию в variant.toml.")
