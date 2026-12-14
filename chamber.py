@@ -126,11 +126,10 @@ def calculate_chamber(operating, geometry, *, include_radiation=False):
     pressure = operating["chamber_pressure_pa"]
     exit_pressure = operating["exit_pressure_pa"]
     thrust = operating["vacuum_thrust_n"]
-    lower, upper = operating["mixture_ratio_bounds"]
-    if not all(math.isfinite(value) for value in (pressure, exit_pressure, thrust, lower, upper)) or not (
-        pressure > exit_pressure > 0 and thrust > 0 and upper > lower > 0
+    if not all(math.isfinite(value) for value in (pressure, exit_pressure, thrust)) or not (
+        pressure > exit_pressure > 0 and thrust > 0
     ):
-        raise ValueError("Проверь давления, тягу и диапазон массового отношения O/F.")
+        raise ValueError("Проверь давления и тягу.")
 
     try:
         cea = create_cea(
@@ -155,7 +154,7 @@ def calculate_chamber(operating, geometry, *, include_radiation=False):
         ratio = operating.get("mixture_ratio")
         if ratio is None:
             optimum = minimize_scalar(
-                negative_impulse, bounds=(lower, upper), method="bounded", options={"xatol": 1e-4}
+                negative_impulse, bounds=(0.5, 10.0), method="bounded", options={"xatol": 1e-4}
             )
             if not optimum.success:
                 raise ValueError("Не удалось подобрать соотношение компонентов в заданном диапазоне.")

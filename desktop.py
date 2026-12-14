@@ -47,8 +47,6 @@ class Field:
     def display(self, value):
         if self.choices:
             return next((caption for caption, stored in self.choices.items() if stored == value), value)
-        if self.kind is list:
-            return "; ".join(map(str, value))
         if self.scale != 1.0:
             return str(value / self.scale)
         return str(value)
@@ -65,14 +63,6 @@ class Field:
             return value
         if not value and not self.required:
             return None
-        if self.kind is list:
-            try:
-                result = [float(part.replace(",", ".")) for part in value.split(";")]
-                if len(result) == 2 and all(map(math.isfinite, result)) and 0 < result[0] < result[1]:
-                    return result
-            except ValueError:
-                pass
-            raise ValueError(f"В поле «{self.label}» нужны две возрастающие границы больше нуля через точку с запятой.")
         try:
             number = self.kind(value.replace(",", "."))
             if self.scale != 1.0:
@@ -94,7 +84,6 @@ FORM = (
             Field("chamber_pressure_pa", "Давление в камере p_кс, МПа", scale=1e6),
             Field("exit_pressure_pa", "Давление на срезе pₐ, МПа", scale=1e6),
             Field("mixture_ratio", "Фиксированное K_m (по желанию)", required=False),
-            Field("mixture_ratio_bounds", "Границы подбора K_m (мин.; макс.)", list),
         )),
     )),
     ("Камера и сетка", (
@@ -219,6 +208,7 @@ def parse_desktop_variant(text):
     operating = document.get("operating")
     if isinstance(operating, MutableMapping):
         operating.pop("core", None)
+        operating.pop("mixture_ratio_bounds", None)
     validate_config(document.unwrap())
     return document
 
