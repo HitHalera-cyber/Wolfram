@@ -16,8 +16,6 @@ vacuum_thrust_n = 950000.0
 chamber_pressure_pa = 9000000.0
 # Давление на срезе сопла, Па.
 exit_pressure_pa = 31000.0
-# Границы подбора массового отношения O/F, если блок operating.core удалён.
-mixture_ratio_bounds = [0.5, 5.0]
 # Чтобы задать O/F с расчётом ядра RocketCEA, удали [operating.core] и укажи mixture_ratio.
 # Пользовательские компоненты сохраняются в [operating.custom_components."Имя"].
 
@@ -42,6 +40,8 @@ gamma = 1.2
 chamber_area_ratio = 3.5
 # Характеристическая длина камеры, м.
 characteristic_length_m = 1.5
+# Если задана, определяет длину цилиндрического участка без сужения вместо расчёта по L*.
+# cylindrical_length_m = 0.3
 # Радиус скругления на входе в сужение, делённый на радиус камеры.
 chamber_rounding_ratio = 0.8
 # Радиус скругления со стороны сужения, делённый на радиус горла.

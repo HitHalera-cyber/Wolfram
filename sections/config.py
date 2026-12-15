@@ -56,7 +56,7 @@ def validate_config(config):
     _fields(table("files"), "files", strings="output", optional_strings="excel_report mesh_plot")
     operating = table("operating")
     _fields(operating, "operating", strings="fuel oxidizer",
-            numbers="vacuum_thrust_n chamber_pressure_pa exit_pressure_pa", arrays="mixture_ratio_bounds",
+            numbers="vacuum_thrust_n chamber_pressure_pa exit_pressure_pa",
             optional_numbers="mixture_ratio")
     if "mixture_ratio" in operating and operating["mixture_ratio"] <= 0:
         raise ValueError("Фиксированное массовое отношение O/F должно быть больше нуля.")
@@ -64,9 +64,6 @@ def validate_config(config):
     if components is not None:
         for name, definition in components.items():
             component_card(name, definition, "fuel")
-    bounds = operating["mixture_ratio_bounds"]
-    if len(bounds) != 2 or not all(type(value) in (int, float) and math.isfinite(value) for value in bounds):
-        raise ValueError("Поле operating.mixture_ratio_bounds должно содержать два конечных числа.")
     core = table("operating.core", operating, required=False)
     if core is not None:
         if "mixture_ratio" in operating:
@@ -76,7 +73,13 @@ def validate_config(config):
 
     geometry = table("geometry")
     _fields(geometry, "geometry", booleans="conical_contraction",
-            numbers="chamber_area_ratio characteristic_length_m chamber_rounding_ratio throat_rounding_ratio exit_angle_deg")
+            numbers="chamber_area_ratio chamber_rounding_ratio throat_rounding_ratio exit_angle_deg",
+            optional_numbers="characteristic_length_m cylindrical_length_m")
+    if "cylindrical_length_m" in geometry:
+        if geometry["cylindrical_length_m"] <= 0:
+            raise ValueError("Длина цилиндрического участка должна быть больше нуля.")
+    elif geometry.get("characteristic_length_m", 0) <= 0:
+        raise ValueError("Укажи положительную характеристическую длину L* или длину цилиндрического участка.")
     if geometry["conical_contraction"]:
         _fields(geometry, "geometry", numbers="contraction_angle_deg")
 

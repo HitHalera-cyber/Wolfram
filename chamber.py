@@ -32,19 +32,16 @@ def build_contour(throat_radius, exit_radius, exit_length, beta_m, beta_a, geome
     chamber_radius = throat_radius * math.sqrt(geometry["chamber_area_ratio"])
     upstream_round = chamber_radius * geometry["chamber_rounding_ratio"]
     throat_round = throat_radius * geometry["throat_rounding_ratio"]
-    characteristic_length = geometry["characteristic_length_m"]
-    if not (chamber_radius > throat_radius and min(
-        upstream_round, throat_round, characteristic_length
-    ) > 0):
-        raise ValueError("Проверь отношение площадей камеры, радиусы и приведённую длину.")
+    if not (chamber_radius > throat_radius and min(upstream_round, throat_round) > 0):
+        raise ValueError("Проверь отношение площадей камеры и радиусы скруглений.")
 
     radial_drop = chamber_radius - throat_radius
     total_round = upstream_round + throat_round
     if geometry["conical_contraction"]:
         degrees = geometry["contraction_angle_deg"]
+        if not 0 < degrees <= 80:
+            raise ValueError("Угол входа должен быть больше 0° и не больше 80°.")
         angle = math.radians(degrees)
-        if not 50 <= degrees <= 80:
-            raise ValueError("Угол сужения должен быть в пределах 50–80°.")
         cone_drop = radial_drop - (1 - math.cos(angle)) * total_round
         if cone_drop < 0:
             raise ValueError("Коническая вставка имеет отрицательную длину. Проверь геометрию в variant.toml.")
@@ -79,15 +76,22 @@ def build_contour(throat_radius, exit_radius, exit_length, beta_m, beta_a, geome
     if cone_length > 0:
         contraction.append((first_end, cone_end, cone, "начало конической вставки"))
     contraction.append((cone_end, throat_x_local, contraction_arc, "начало дуги горла"))
-    contraction_volume = sum(
-        quad(lambda x: math.pi * radius(x)**2, a, b)[0]
-        for a, b, radius, _ in contraction
-    )
-    chamber_length = (
-        characteristic_length * math.pi * throat_radius**2 - contraction_volume
-    ) / (math.pi * chamber_radius**2)
-    if chamber_length <= 0:
-        raise ValueError("При заданной приведённой длине цилиндрическая часть не помещается.")
+    chamber_length = geometry.get("cylindrical_length_m")
+    if chamber_length is None:
+        characteristic_length = geometry["characteristic_length_m"]
+        if not math.isfinite(characteristic_length) or characteristic_length <= 0:
+            raise ValueError("Характеристическая длина L* должна быть больше нуля.")
+        contraction_volume = sum(
+            quad(lambda x: math.pi * radius(x)**2, a, b)[0]
+            for a, b, radius, _ in contraction
+        )
+        chamber_length = (
+            characteristic_length * math.pi * throat_radius**2 - contraction_volume
+        ) / (math.pi * chamber_radius**2)
+        if chamber_length <= 0:
+            raise ValueError("При заданной приведённой длине цилиндрическая часть не помещается.")
+    elif not math.isfinite(chamber_length) or chamber_length <= 0:
+        raise ValueError("Длина цилиндрического участка должна быть больше нуля.")
 
     # Continue the throat arc to the table's initial expansion angle.
     # Interpret the table length as the total distance from throat to exit.
@@ -126,11 +130,10 @@ def calculate_chamber(operating, geometry, *, include_radiation=False):
     pressure = operating["chamber_pressure_pa"]
     exit_pressure = operating["exit_pressure_pa"]
     thrust = operating["vacuum_thrust_n"]
-    lower, upper = operating["mixture_ratio_bounds"]
-    if not all(math.isfinite(value) for value in (pressure, exit_pressure, thrust, lower, upper)) or not (
-        pressure > exit_pressure > 0 and thrust > 0 and upper > lower > 0
+    if not all(math.isfinite(value) for value in (pressure, exit_pressure, thrust)) or not (
+        pressure > exit_pressure > 0 and thrust > 0
     ):
-        raise ValueError("Проверь давления, тягу и диапазон массового отношения O/F.")
+        raise ValueError("Проверь давления и тягу.")
 
     try:
         cea = create_cea(
@@ -155,7 +158,7 @@ def calculate_chamber(operating, geometry, *, include_radiation=False):
         ratio = operating.get("mixture_ratio")
         if ratio is None:
             optimum = minimize_scalar(
-                negative_impulse, bounds=(lower, upper), method="bounded", options={"xatol": 1e-4}
+                negative_impulse, bounds=(0.5, 10.0), method="bounded", options={"xatol": 1e-4}
             )
             if not optimum.success:
                 raise ValueError("Не удалось подобрать соотношение компонентов в заданном диапазоне.")
