@@ -4,7 +4,6 @@ import math
 from pathlib import Path
 
 import numpy as np
-from scipy.interpolate import RegularGridInterpolator
 from scipy.optimize import brentq
 
 CHART_GAMMA = (1.10, 1.15, 1.20, 1.25)
@@ -15,14 +14,16 @@ def load_b_curve(gamma):
         raise ValueError("Для расчёта B показатель адиабаты должен быть больше 1.")
     path = Path(__file__).with_name("figure_4_4_b.csv")
     samples = np.loadtxt(path, delimiter=",", skiprows=1)
-    interpolator = RegularGridInterpolator(
-        (samples[:, 0], CHART_GAMMA), samples[:, 1:] * 1e-3, bounds_error=False, fill_value=None,
-    )
+    index = min(max(int(np.searchsorted(CHART_GAMMA, gamma)), 1), len(CHART_GAMMA) - 1)
+    low, high = CHART_GAMMA[index - 1:index + 1]
+    fraction = (gamma - low) / (high - low)
+    temperatures = samples[:, 0]
+    curve = (samples[:, index] + fraction * (samples[:, index + 1] - samples[:, index])) * 1e-3
 
     def coefficient(relative_temperature):
         if not 0 <= relative_temperature <= 1:
             raise ValueError("Относительная температура стенки вне диапазона рис. 4.4 (0–1).")
-        result = interpolator((relative_temperature, gamma)).item()
+        result = float(np.interp(relative_temperature, temperatures, curve))
         if result <= 0:
             raise ValueError("Экстраполяция рис. 4.4 дала неположительный B. Проверь k или задай b_coefficient.")
         return result
@@ -30,26 +31,46 @@ def load_b_curve(gamma):
     return coefficient
 
 
-def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity):
-    temperature, cp_gas, cp_wall, gas_constant, viscosity, prandtl, nonisobaric, conductivity = (
-        layer["temperature_k"], layer["cp_gas_j_kg_k"], layer["cp_at_wall_j_kg_k"],
+def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity, *, wall_cp=None, core_wall_cp=None):
+    temperature, cp_gas, gas_constant, viscosity, prandtl, nonisobaric, conductivity = (
+        layer["temperature_k"], layer["cp_gas_j_kg_k"],
         layer["gas_constant_j_kg_k"], layer["viscosity_pa_s"], layer["prandtl"],
         layer["nonisobaric_factor"], mode["wall_conductivity_w_m_k"],
     )
     if not all(math.isfinite(value) and value > 0 for value in (
-        temperature, cp_gas, cp_wall, gas_constant, viscosity, prandtl, nonisobaric, conductivity,
+        temperature, cp_gas, gas_constant, viscosity, prandtl, nonisobaric, conductivity,
         layer["mixture_ratio"], layer["excess_oxidizer"], mass_flow, heat_capacity,
     )):
         raise ValueError("Параметры пристеночного слоя, расход и теплоёмкость должны быть положительными.")
+    # The RocketCEA gas thermodynamic fits start at 200 K.
+    minimum_wall_temperature = 0.0 if wall_cp is None else 200.0
+    if wall_cp is None:
+        cp_wall = layer["cp_at_wall_j_kg_k"]
+        if not math.isfinite(cp_wall) or cp_wall <= 0:
+            raise ValueError("Теплоёмкость газа у стенки должна быть положительной.")
+
+        def wall_cp(_temperature):
+            return cp_wall
+
     constant_b = layer.get("b_coefficient")
     if constant_b is not None and (not math.isfinite(constant_b) or constant_b <= 0):
         raise ValueError("b_coefficient должен быть положительным.")
     b_curve = load_b_curve(chamber.gamma) if constant_b is None else None
 
-    diameter_throat = min(row["D_m"] for row in rows)
-    cp_mean = (cp_gas + cp_wall) / 2
-    s_factor = 2.065 * cp_mean * viscosity**0.15 / (gas_constant * temperature)**0.425
+    diameter_throat = 2 * min(radius for _, radius, _ in chamber.contour)
     q_factor = (nonisobaric * chamber.pressure_pa)**0.85 / (diameter_throat**0.15 * prandtl**0.58)
+    contraction_x = next(x for x, _, label in chamber.contour if label == "начало сужения")
+    throat_x = min(chamber.contour, key=lambda node: node[1])[0]
+    gas_factors = {}
+    for row in rows:
+        # Hand over to the local core temperature through the converging section.
+        fraction = min(1.0, max(0.0, (row["x_m"] - contraction_x) / (throat_x - contraction_x)))
+        weight = fraction**2 * (3 - 2 * fraction)
+        local_temperature = (1 - weight) * temperature + weight * row["T_K"]
+        row["near_wall_layer_T_K"] = local_temperature
+        gas_factors[row["i"]] = (
+            2.065 * viscosity**0.15 / (gas_constant * local_temperature)**0.425, weight,
+        )
 
     model = mode.get("convection_model", "4.4")
     if model not in ("4.2", "4.4"):
@@ -71,10 +92,20 @@ def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity):
     def evaluate(row, wall_temperature):
         relative_wall_temperature = wall_temperature / chamber.temperature_k
         b = b_curve(relative_wall_temperature) if b_curve is not None else constant_b
-        s_per_kelvin = s_factor / (
+        s_factor, core_weight = gas_factors[row["i"]]
+        if core_wall_cp is None or core_weight == 0:
+            cp_at_wall = wall_cp(wall_temperature)
+        elif core_weight == 1:
+            cp_at_wall = core_wall_cp(wall_temperature)
+        else:
+            cp_at_wall = (
+                (1 - core_weight) * wall_cp(wall_temperature) + core_weight * core_wall_cp(wall_temperature)
+            )
+        cp_mean = (cp_gas + cp_at_wall) / 2
+        s_per_kelvin = s_factor * cp_mean / (
             (1 + relative_wall_temperature)**0.595 * (3 + relative_wall_temperature)**0.15
         )
-        delta_temperature = temperature - wall_temperature
+        delta_temperature = row["near_wall_layer_T_K"] - wall_temperature
         profile = 1 - row["beta"]**2
         if full:
             phi1, _ = profile_functions(row, relative_wall_temperature)
@@ -84,11 +115,12 @@ def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity):
                 integral = profile_integrals[rows[1]["i"]]
             profile = phi1 / integral**0.15
         alpha = b * profile * q_factor * s_per_kelvin / row["D_over_D_throat"]**1.82
-        return b, s_per_kelvin * delta_temperature, alpha, alpha * delta_temperature
+        return b, s_per_kelvin * delta_temperature, alpha, alpha * delta_temperature, cp_at_wall
 
     # Initialize the wall field using the local profile factor.
     full = False
-    result = _march(rows, evaluate, temperature, conductivity, mass_flow, heat_capacity)
+    result = _march(rows, evaluate, conductivity, mass_flow, heat_capacity,
+                    minimum_wall_temperature)
     for row in rows:
         row["convection_B_extrapolated"] = (
             constant_b is None and not CHART_GAMMA[0] <= chamber.gamma <= CHART_GAMMA[-1]
@@ -103,7 +135,8 @@ def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity):
         for index, (left, right) in enumerate(zip(rows, rows[1:])):
             dx = (right["x_m"] - left["x_m"]) / diameter_throat
             profile_integrals[right["i"]] = profile_integrals[left["i"]] + dx * (phi3[index] + phi3[index + 1]) / 2
-        result = _march(rows, evaluate, temperature, conductivity, mass_flow, heat_capacity, singular_head=(inlet_integral == 0))
+        result = _march(rows, evaluate, conductivity, mass_flow, heat_capacity,
+                        minimum_wall_temperature, singular_head=(inlet_integral == 0))
         if max(abs(row["wall_gas_side_T_K"] - wall) for row, wall in zip(rows, walls)) < 0.01:
             for row in rows:
                 row["convection_phi3_integral"] = profile_integrals[row["i"]]
@@ -111,7 +144,8 @@ def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity):
     raise ValueError("Расчёт конвекции по (4.2) не сошёлся.")
 
 
-def _march(rows, evaluate, temperature, conductivity, mass_flow, heat_capacity, *, singular_head=False):
+def _march(rows, evaluate, conductivity, mass_flow, heat_capacity,
+           minimum_wall_temperature, *, singular_head=False):
     flow = rows if rows[0]["coolant_flow_order"] == 1 else rows[::-1]
     inlet = flow[0]["coolant_inlet_T_K"]
     previous_row = None
@@ -144,14 +178,21 @@ def _march(rows, evaluate, temperature, conductivity, mass_flow, heat_capacity, 
         )
 
         def residual(wall_temperature):
-            _, _, _, flux = evaluate(row, wall_temperature)
+            _, _, _, flux, _ = evaluate(row, wall_temperature)
             return wall_temperature - base_temperature - (resistance + convective_factor) * flux
 
         if base_temperature <= 0:
             raise ValueError("Тепловой баланс вышел за пределы положительных температур.")
-        low, high = sorted((base_temperature, temperature))
+        low, high = sorted((base_temperature, row["near_wall_layer_T_K"]))
+        if low < minimum_wall_temperature:
+            low = minimum_wall_temperature
+            if high < low or residual(low) > 0:
+                raise ValueError(f"В сечении {row['i']} температура стенки ниже диапазона RocketCEA "
+                                 f"({minimum_wall_temperature:g} К).")
         wall = brentq(residual, low, high)
-        b, s, alpha, convective_flux = evaluate(row, wall)
+        b, s, alpha, convective_flux, cp_at_wall = evaluate(row, wall)
+        if abs(wall - base_temperature - (resistance + convective_factor) * convective_flux) > 0.01:
+            raise ValueError(f"Тепловой баланс не сошёлся в сечении {row['i']}.")
         flux = convective_flux + radiation
         rise = area_per_capacity * (prev_weight * previous_convection + weight * convective_flux) + (
             radiation_factor * (previous_radiation + radiation)
@@ -162,7 +203,8 @@ def _march(rows, evaluate, temperature, conductivity, mass_flow, heat_capacity, 
             total_heat += heat
         coolant_temperature += rise
         row.update(
-            near_wall_layer_T_K=temperature, convection_B=b, convection_S=s,
+            near_wall_cp_at_wall_J_kg_K=cp_at_wall,
+            convection_B=b, convection_S=s,
             coolant_T_K=coolant_temperature, gas_alpha_W_m2_K=alpha,
             convective_heat_flux_W_m2=convective_flux, total_heat_flux_W_m2=flux, wall_gas_side_T_K=wall,
             wall_coolant_side_T_K=coolant_temperature + flux / coolant_alpha,

@@ -14,6 +14,8 @@ datas.extend(collect_data_files(
     includes=["_version.py", "f.inp", "f.out", "temp.dat", "thermo.lib", "trans.lib"],
 ))
 
+datas.append((str(root / "sections" / "word_template.docx"), "sections"))
+
 analysis = Analysis(
     [str(root / "desktop.py")],
     pathex=[str(root)],
@@ -31,7 +33,7 @@ if sys.platform == "win32":
     ]
 pyz = PYZ(analysis.pure)
 exe = EXE(
-    pyz, analysis.scripts, [], exclude_binaries=True, name="Wolfram",
+    pyz, analysis.scripts, [], exclude_binaries=True, name="Q.cold",
     console=False, upx=False,
 )
-app = COLLECT(exe, analysis.binaries, analysis.datas, name="Wolfram", upx=False)
+app = COLLECT(exe, analysis.binaries, analysis.datas, name="Q.cold", upx=False)

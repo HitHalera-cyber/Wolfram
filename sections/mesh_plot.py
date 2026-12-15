@@ -2,6 +2,8 @@
 
 from bisect import bisect_left, bisect_right
 
+from .cooling import coolant_paths
+
 
 def build_mesh_figure(contour, rows, *, boundaries=(), inlet=None, detailed=True):
     from matplotlib.figure import Figure
@@ -46,15 +48,18 @@ def build_mesh_figure(contour, rows, *, boundaries=(), inlet=None, detailed=True
     overview.annotate(f"{rows[critical]['i']}. Критическое сечение",
                       (locations[critical], -heights[critical]), xytext=(5, -17),
                       textcoords="offset points", fontsize=8, va="top")
-    if inlet is not None:
+    if inlet is not None and inlet.get("dual_feed"):
+        for path, vertical in zip(coolant_paths(rows), (0.18 * extent, -0.18 * extent)):
+            start = 1000 * path[0]["x_m"]
+            overview.annotate(path[0]["coolant_circuit"], (start, vertical), xytext=(3, 5),
+                              textcoords="offset points", color="darkgreen", fontsize=8)
+    elif inlet is not None:
         source, destination = (-1, 0) if inlet["at"] == "срез" else (0, -1)
         for index, label in ((source, "Вход охладителя"), (destination, "Выход охладителя")):
             overview.annotate(label, (locations[index], 0), xytext=(8 if index == 0 else -8, 8),
                               textcoords="offset points", color="darkgreen", fontsize=8,
                               bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.86},
                               ha="left" if index == 0 else "right")
-        overview.annotate("", (locations[destination], 0), (locations[source], 0),
-                          arrowprops={"arrowstyle": "->", "color": "tab:green", "linewidth": 1.1})
     detail = axes_list[1]
     detail.set_title("Окрестность критического сечения")
     margin = 4 * max(b - a for a, b in zip(locations, locations[1:]))
