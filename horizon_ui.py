@@ -261,7 +261,10 @@ class TomlPresentation:
                 break
             self.gutter.create_text(35, info[1]+info[3]/2, text=index.split(".")[0], anchor="e",
                                     font="TkFixedFont", fill=MUTED, tags="line")
-            index = self.editor.index(index+"+1line")
+            next_index = self.editor.index(index+"+1line")
+            if not self.editor.compare(next_index, ">", index):
+                break
+            index = next_index
 
     def highlight(self):
         self.pending = None

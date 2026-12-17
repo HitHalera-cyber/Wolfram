@@ -318,6 +318,9 @@ class DesktopApp:
         self.focus_mode = False
         self.compact_dock = False
         self.ui_running = False
+        self.geometry_panes = None
+        self.geometry_inputs = None
+        self.geometry_sash = None
         self.toast = Toast(self.root, FONT)
         self.header = ttk.Frame(self.root, padding=(22, 12, 22, 3))
         self.header.grid(row=0, column=0, sticky="ew")
@@ -339,6 +342,7 @@ class DesktopApp:
         self.run_button.pack(side="right")
         ttk.Button(self.tools, text="Focus · F11", command=self.toggle_focus).pack(side="right", padx=6)
         ttk.Button(self.tools, text="Док", command=self.toggle_compact).pack(side="right")
+        ttk.Button(self.tools, text="Команды", command=self.open_commands).pack(side="right", padx=6)
 
         self.destination = ttk.Frame(self.root, padding=(22, 0, 22, 5))
         self.destination.grid(row=2, column=0, sticky="ew")
@@ -346,8 +350,14 @@ class DesktopApp:
         ttk.Entry(self.destination, textvariable=self.folder).pack(side="left", fill="x", expand=True, padx=8)
         ttk.Button(self.destination, text="Выбрать…", command=self.choose_folder).pack(side="right")
 
-        self.notebook = ttk.Notebook(self.root, style="Horizon.TNotebook")
-        self.notebook.grid(row=3, column=0, sticky="nsew", padx=15)
+        self.workspace = ttk.Frame(self.root)
+        self.workspace.grid(row=3, column=0, sticky="nsew", padx=15)
+        self.section_title = tk.StringVar(value="Двигатель")
+        self.workspace_header = ttk.Label(self.workspace, textvariable=self.section_title,
+                                          font=(FONT, 18, "bold"), padding=(12, 8, 12, 2))
+        self.workspace_header.pack(anchor="w")
+        self.notebook = ttk.Notebook(self.workspace, style="Horizon.TNotebook")
+        self.notebook.pack(fill="both", expand=True)
         for label, groups in FORM:
             tab = ttk.Frame(self.notebook)
             self.notebook.add(tab, text=label)
@@ -357,6 +367,7 @@ class DesktopApp:
                 panes = ttk.Panedwindow(tab, orient="horizontal")
                 panes.pack(fill="both", expand=True)
                 inputs = ttk.Frame(panes, width=380)
+                self.geometry_panes, self.geometry_inputs = panes, inputs
                 self.plot_frame = ttk.Frame(panes, padding=(4, 8, 8, 8))
                 panes.add(inputs, weight=1)
                 panes.add(self.plot_frame, weight=2)
@@ -388,12 +399,15 @@ class DesktopApp:
         self.update_dock()
         self.root.bind("<F11>", self.toggle_focus)
         self.root.bind("<Escape>", self.exit_focus)
+        self.root.bind("<Control-k>", self.open_commands)
         self.status.trace_add("write", self.status_notice)
 
     def update_dock(self, _=None):
         if not self.notebook.select():
             return
         active = self.notebook.index(self.notebook.select())
+        self.section_title.set(self.dock_labels[active])
+        self.update_focus_geometry()
         for i, button in enumerate(self.dock_buttons):
             button.configure(style="Selected.Dock.TButton" if i == active else "Dock.TButton")
 
@@ -408,17 +422,84 @@ class DesktopApp:
             for widget in (self.header, self.tools, self.destination):
                 widget.grid_remove()
             self.dock.pack_forget()
+            self.workspace_header.pack_forget()
             self.focus_exit.pack(side="right")
         else:
             for widget in (self.header, self.tools, self.destination):
                 widget.grid()
             self.focus_exit.pack_forget()
+            self.workspace_header.pack(before=self.notebook, anchor="w")
             self.dock.pack(anchor="center", pady=(3, 0))
+        self.update_focus_geometry()
         return "break"
+
+    def update_focus_geometry(self):
+        panes, inputs = self.geometry_panes, self.geometry_inputs
+        if panes is None:
+            return
+        present = str(inputs) in panes.panes()
+        should_hide = self.focus_mode and self.notebook.index(self.notebook.select()) == 1
+        if should_hide and present:
+            self.geometry_sash = panes.sashpos(0)
+            panes.forget(inputs)
+        elif not should_hide and not present:
+            panes.insert(0, inputs, weight=1)
+            if self.geometry_sash is not None:
+                panes.sashpos(0, self.geometry_sash)
 
     def exit_focus(self, _=None):
         if self.focus_mode and self.root.grab_current() is None:
             return self.toggle_focus()
+
+    def open_commands(self, _=None):
+        if self.root.grab_current() is not None:
+            return "break"
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Команды · Q.cold")
+        dialog.transient(self.root)
+        dialog.geometry("440x370")
+        dialog.grab_set()
+        frame = ttk.Frame(dialog, padding=14)
+        frame.pack(fill="both", expand=True)
+        query = tk.StringVar()
+        entry = ttk.Entry(frame, textvariable=query)
+        entry.pack(fill="x", pady=(0, 9))
+        choices = tk.Listbox(frame, bg=PANEL, fg=INK, selectbackground="#573039",
+                             selectforeground=INK, font=(FONT,10), highlightthickness=0, bd=0)
+        choices.pack(fill="both", expand=True)
+        commands = [(self.open_button.cget("text"), self.open_button.invoke),
+                    (self.save_button.cget("text"), self.save_button.invoke),
+                    (self.edit_button.cget("text"), self.edit_button.invoke),
+                    (self.run_button.cget("text"), self.run_button.invoke),
+                    ("Режим Focus", self.toggle_focus),
+                    ("Компактный док", self.toggle_compact)]
+        commands += [(name, lambda i=i: self.notebook.select(i)) for i,name in enumerate(self.dock_labels)]
+        visible = []
+        def refresh(*_):
+            visible[:] = [item for item in commands if query.get().casefold() in item[0].casefold()]
+            choices.delete(0, "end")
+            for name, _ in visible:
+                choices.insert("end", name)
+            if visible:
+                choices.selection_set(0)
+        def run(_=None):
+            selected = choices.curselection()
+            if selected:
+                callback = visible[selected[0]][1]
+                dialog.destroy()
+                callback()
+        def down(_):
+            choices.focus_set()
+            return "break"
+        query.trace_add("write", refresh)
+        entry.bind("<Down>", down)
+        entry.bind("<Return>", run)
+        choices.bind("<Return>", run)
+        choices.bind("<Double-Button-1>", run)
+        dialog.bind("<Escape>", lambda _: dialog.destroy())
+        refresh()
+        entry.focus_set()
+        return "break"
 
     def status_notice(self, *_):
         text = self.status.get()
@@ -1162,8 +1243,14 @@ def verify_packaged_app(directory):
         # Presentation smoke checks; the hidden window must not animate.
         if len(app.dock_buttons) != len(app.notebook.tabs()) or len(app.dock_buttons) != 6:
             raise RuntimeError("Horizon dock does not expose all pages.")
+        app.notebook.select(1)
         app.toggle_focus()
+        if str(app.geometry_inputs) in app.geometry_panes.panes():
+            raise RuntimeError("Horizon Focus did not hide the geometry inputs.")
         app.toggle_focus()
+        if str(app.geometry_inputs) not in app.geometry_panes.panes():
+            raise RuntimeError("Horizon Focus did not restore the geometry inputs.")
+        app.notebook.select(0)
         app.toggle_compact()
         app.toggle_compact()
         app.set_running(True)
