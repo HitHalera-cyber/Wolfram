@@ -20,10 +20,8 @@ from sections.config import validate_config
 from sections.custom_components import component_card
 
 DEFAULT_CONFIG = Path(__file__).with_name("variant.toml").resolve()
-BG = "#eaf0f5"
-INK = "#162c40"
-MUTED = "#50677b"
-ACCENT = "#176b98"
+from horizon_ui import (BG, PANEL, DOCK, EDGE, INK, MUTED, ACCENT, BRAND,
+                        ThermalSilk, Toast, TomlPresentation, configure_styles, set_icon)
 FONT = "Segoe UI" if sys.platform == "win32" else "DejaVu Sans"
 
 DUAL_FEED_FLAG = "cooling.inlet.dual_feed"
@@ -298,6 +296,7 @@ class DesktopApp:
         root.configure(background=BG)
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.configure_styles()
+        set_icon(root)
         self.build_window()
         self.populate()
 
@@ -311,57 +310,44 @@ class DesktopApp:
                 "operating.oxidizer": sorted(oxCards, key=str.casefold)}
 
     def configure_styles(self):
-        style = ttk.Style(self.root)
-        style.theme_use("clam")
-        style.configure(".", font=(FONT, 10), background=BG, foreground=INK)
-        style.configure("TEntry", padding=5, fieldbackground="white")
-        style.configure("TCombobox", padding=5, fieldbackground="white")
-        style.configure("TButton", padding=(12, 7))
-        style.configure("Accent.TButton", background=ACCENT, foreground="white",
-                        font=(FONT, 10, "bold"), bordercolor=ACCENT)
-        style.map("Accent.TButton", background=[("disabled", "#acbdcb"), ("active", "#105c84")])
-        style.configure("TNotebook", borderwidth=0)
-        style.configure("TNotebook.Tab", padding=(15, 9))
-        style.map("TNotebook.Tab", background=[("selected", "white")])
-        style.configure("Section.TLabelframe", background="white", bordercolor="#c8d6e0")
-        style.configure("Section.TLabelframe.Label", background="white", foreground=INK, font=(FONT, 10, "bold"))
-        style.configure("Form.TLabel", background="white")
-        style.configure("Treeview", rowheight=27, fieldbackground="white")
-        style.configure("Treeview.Heading", font=(FONT, 10, "bold"))
+        configure_styles(self.root, FONT)
 
     def build_window(self):
-        header = tk.Frame(self.root, background=INK, padx=26, pady=15)
-        header.pack(fill="x")
-        tk.Label(header, text="Q.cold", font=(FONT, 23, "bold"), background=INK,
-                 foreground="white").pack(side="left")
-        tk.Label(header, text="Расчёт наружного проточного охлаждения",
-                 font=(FONT, 11), background=INK, foreground="#b8d3e6").pack(side="left", padx=18)
-        tk.Label(header, textvariable=self.title, font=(FONT, 10), background=INK,
-                 foreground="white").pack(side="right")
+        self.root.columnconfigure(0, weight=1)
+        self.root.rowconfigure(3, weight=1)
+        self.focus_mode = False
+        self.compact_dock = False
+        self.ui_running = False
+        self.toast = Toast(self.root, FONT)
+        self.header = ttk.Frame(self.root, padding=(22, 12, 22, 3))
+        self.header.grid(row=0, column=0, sticky="ew")
+        tk.Label(self.header, text="Q.cold", font=(FONT, 25, "bold"), background=BG,
+                 foreground=BRAND).pack(side="left")
+        ttk.Label(self.header, textvariable=self.title).pack(side="left", padx=18)
+        ttk.Label(self.header, text="HORIZON", foreground=MUTED).pack(side="right")
 
-        tools = ttk.Frame(self.root, padding=(22, 14, 22, 10))
-        tools.pack(fill="x")
-        self.open_button = ttk.Button(tools, text="Открыть вариант…", command=self.open_variant)
+        self.tools = ttk.Frame(self.root, padding=(22, 4, 22, 6))
+        self.tools.grid(row=1, column=0, sticky="ew")
+        self.open_button = ttk.Button(self.tools, text="Открыть вариант…", command=self.open_variant)
         self.open_button.pack(side="left")
-        self.save_button = ttk.Button(tools, text="Сохранить как…", command=self.save_current)
-        self.save_button.pack(side="left", padx=8)
-        self.edit_button = ttk.Button(tools, text="Редактор TOML…", command=self.edit_toml)
+        self.save_button = ttk.Button(self.tools, text="Сохранить как…", command=self.save_current)
+        self.save_button.pack(side="left", padx=6)
+        self.edit_button = ttk.Button(self.tools, text="Редактор TOML…", command=self.edit_toml)
         self.edit_button.pack(side="left")
-        self.run_button = ttk.Button(tools, text="Рассчитать", style="Accent.TButton",
+        self.run_button = ttk.Button(self.tools, text="Рассчитать", style="Accent.TButton",
                                      command=self.start_calculation)
         self.run_button.pack(side="right")
+        ttk.Button(self.tools, text="Focus · F11", command=self.toggle_focus).pack(side="right", padx=6)
+        ttk.Button(self.tools, text="Док", command=self.toggle_compact).pack(side="right")
 
-        destination = ttk.Frame(self.root, padding=(22, 0, 22, 12))
-        destination.pack(fill="x")
-        ttk.Label(destination, text="Папка отчётов").pack(side="left")
-        ttk.Entry(destination, textvariable=self.folder).pack(side="left", fill="x", expand=True, padx=8)
-        ttk.Button(destination, text="Выбрать…", command=self.choose_folder).pack(side="right")
+        self.destination = ttk.Frame(self.root, padding=(22, 0, 22, 5))
+        self.destination.grid(row=2, column=0, sticky="ew")
+        ttk.Label(self.destination, text="Папка отчётов").pack(side="left")
+        ttk.Entry(self.destination, textvariable=self.folder).pack(side="left", fill="x", expand=True, padx=8)
+        ttk.Button(self.destination, text="Выбрать…", command=self.choose_folder).pack(side="right")
 
-        ttk.Label(self.root, textvariable=self.status, padding=(24, 8), wraplength=850).pack(
-            side="bottom", fill="x",
-        )
-        self.notebook = ttk.Notebook(self.root)
-        self.notebook.pack(fill="both", expand=True, padx=22)
+        self.notebook = ttk.Notebook(self.root, style="Horizon.TNotebook")
+        self.notebook.grid(row=3, column=0, sticky="nsew", padx=15)
         for label, groups in FORM:
             tab = ttk.Frame(self.notebook)
             self.notebook.add(tab, text=label)
@@ -381,6 +367,69 @@ class DesktopApp:
         self.notebook.add(self.results, text="Результаты")
         self.build_results()
 
+        self.footer = ttk.Frame(self.root, padding=(14, 2, 14, 10))
+        self.footer.grid(row=4, column=0, sticky="ew")
+        self.indicator = ThermalSilk(self.footer)
+        self.status_row = ttk.Frame(self.footer)
+        self.status_row.pack(fill="x")
+        ttk.Label(self.status_row, textvariable=self.status, foreground=MUTED,
+                  wraplength=800, anchor="center").pack(side="left", expand=True, fill="x", pady=3)
+        self.focus_exit = ttk.Button(self.status_row, text="Выйти из Focus · Esc", command=self.toggle_focus)
+        self.dock = ttk.Frame(self.footer, style="Dock.TFrame", padding=5)
+        self.dock.pack(anchor="center", pady=(3, 0))
+        self.dock_labels = [label for label, _ in FORM]+["Результаты"]
+        self.dock_buttons = []
+        for i,label in enumerate(self.dock_labels):
+            button = ttk.Button(self.dock, text=f"{i+1:02d}  {label}", style="Dock.TButton",
+                                command=lambda i=i: self.notebook.select(i))
+            button.pack(side="left", padx=2)
+            self.dock_buttons.append(button)
+        self.notebook.bind("<<NotebookTabChanged>>", self.update_dock)
+        self.update_dock()
+        self.root.bind("<F11>", self.toggle_focus)
+        self.root.bind("<Escape>", self.exit_focus)
+        self.status.trace_add("write", self.status_notice)
+
+    def update_dock(self, _=None):
+        if not self.notebook.select():
+            return
+        active = self.notebook.index(self.notebook.select())
+        for i, button in enumerate(self.dock_buttons):
+            button.configure(style="Selected.Dock.TButton" if i == active else "Dock.TButton")
+
+    def toggle_compact(self):
+        self.compact_dock = not self.compact_dock
+        for i, button in enumerate(self.dock_buttons):
+            button.configure(text=f"{i+1:02d}" if self.compact_dock else f"{i+1:02d}  {self.dock_labels[i]}")
+
+    def toggle_focus(self, _=None):
+        self.focus_mode = not self.focus_mode
+        if self.focus_mode:
+            for widget in (self.header, self.tools, self.destination):
+                widget.grid_remove()
+            self.dock.pack_forget()
+            self.focus_exit.pack(side="right")
+        else:
+            for widget in (self.header, self.tools, self.destination):
+                widget.grid()
+            self.focus_exit.pack_forget()
+            self.dock.pack(anchor="center", pady=(3, 0))
+        return "break"
+
+    def exit_focus(self, _=None):
+        if self.focus_mode and self.root.grab_current() is None:
+            return self.toggle_focus()
+
+    def status_notice(self, *_):
+        text = self.status.get()
+        if text.startswith(("Сохранён вариант", "Отчёт Word сохранён", "Расчёт завершён", "Настройки TOML применены",
+                            "Геометрия построена", "Свойства пристеночного газа рассчитаны")):
+            self.toast.show(text)
+        elif text.startswith("Открыт вариант"):
+            self.toast.show(text, "info")
+        elif text.startswith("Давления подачи недостаточно"):
+            self.toast.show(text, "warn")
+
     def build_results(self):
         cards = ttk.Frame(self.results)
         cards.pack(fill="x", pady=(0, 14))
@@ -390,16 +439,16 @@ class DesktopApp:
             ("outlet", "Охладитель на выходе"),
             ("loss", "Потери давления"),
         )):
-            card = tk.Frame(cards, background="white", padx=12, pady=9)
+            card = tk.Frame(cards, background=PANEL, padx=12, pady=9)
             card.grid(row=0, column=index, padx=(0, 8), sticky="nsew")
             cards.columnconfigure(index, weight=1, uniform="cards")
-            caption = tk.Label(card, text=label, font=(FONT, 9), bg="white", fg=MUTED)
+            caption = tk.Label(card, text=label, font=(FONT, 9), bg=PANEL, fg=MUTED)
             caption.pack(anchor="w")
             if key == "outlet":
                 self.outlet_caption = caption
             value = tk.StringVar(value="—")
             self.result_cards[key] = value
-            tk.Label(card, textvariable=value, font=(FONT, 17, "bold"), bg="white", fg=INK).pack(anchor="w")
+            tk.Label(card, textvariable=value, font=(FONT, 17, "bold"), bg=PANEL, fg=INK).pack(anchor="w")
 
         self.circuit_lines = ttk.Label(self.results, justify="left")
         columns = ("name", "value", "limit", "section", "status")
@@ -409,7 +458,7 @@ class DesktopApp:
         ), (330, 100, 100, 75, 145)):
             self.checks.heading(column, text=title)
             self.checks.column(column, width=width, stretch=(column == "name"), anchor="w")
-        self.checks.tag_configure("warn", foreground="#9d362e", background="#fff2ee")
+        self.checks.tag_configure("warn", foreground="#efadb2", background="#3b2328")
         self.checks.pack(fill="both", expand=True)
         actions = ttk.Frame(self.results, padding=(0, 12, 0, 0))
         actions.pack(fill="x")
@@ -475,7 +524,7 @@ class DesktopApp:
                     if path == "operating" and field.key in ("fuel", "oxidizer"):
                         choices = self.component_choices(key)
                     if field.kind is bool:
-                        widget = ttk.Checkbutton(group, variable=variable)
+                        widget = ttk.Checkbutton(group, variable=variable, style="Form.TCheckbutton")
                     elif path == NEAR_WALL_PATH and field.key in NEAR_WALL_OUTPUTS:
                         widget = ttk.Label(group, textvariable=variable, style="Form.TLabel")
                     elif choices:
@@ -859,6 +908,25 @@ class DesktopApp:
         vertical.configure(command=editor.yview)
         horizontal.configure(command=editor.xview)
         editor.insert("1.0", tomlkit.dumps(draft))
+        presentation = TomlPresentation(editor, body, vertical, horizontal)
+        search = ttk.Frame(dialog, padding=(12, 0, 12, 8))
+        search.pack(fill="x")
+        query = tk.StringVar()
+        replacement = tk.StringVar()
+        ttk.Label(search, text="Найти").pack(side="left")
+        find_entry = ttk.Entry(search, textvariable=query, width=20)
+        find_entry.pack(side="left", padx=5)
+        ttk.Button(search, text="Далее", command=lambda: presentation.find(query.get())).pack(side="left")
+        ttk.Label(search, text="Заменить").pack(side="left", padx=(12, 0))
+        ttk.Entry(search, textvariable=replacement, width=20).pack(side="left", padx=5)
+        def replace_found():
+            ranges = editor.tag_ranges("find")
+            if ranges and query.get() and editor.get(*ranges[:2]) == query.get():
+                editor.replace(*ranges[:2], replacement.get())
+            presentation.find(query.get())
+        ttk.Button(search, text="Заменить", command=replace_found).pack(side="left")
+        find_entry.bind("<Return>", lambda _: presentation.find(query.get()))
+        dialog.bind("<Control-f>", lambda _: find_entry.focus_set())
         editor.focus_set()
 
         def apply():
@@ -916,6 +984,14 @@ class DesktopApp:
         self.root.after(70, self.poll_calculation)
 
     def set_running(self, running):
+        self.ui_running = running
+        if running:
+            self.toast.dismiss()
+            self.indicator.pack(before=self.status_row, pady=(0, 2))
+            self.indicator.start()
+        else:
+            self.indicator.stop()
+            self.indicator.pack_forget()
         self.create_word_button.configure(state="normal" if not running and self.result is not None else "disabled")
         for button in (self.run_button, self.open_button, self.save_button, self.edit_button, *self.busy_buttons):
             button.configure(state="disabled" if running else "normal")
@@ -1052,6 +1128,8 @@ class DesktopApp:
             "Несохранённые изменения", "Закрыть окно без сохранения варианта?", parent=self.root,
         ):
             return
+        self.indicator.stop()
+        self.toast.dismiss()
         self.executor.shutdown(wait=False)
         self.root.destroy()
 
@@ -1081,6 +1159,17 @@ def verify_packaged_app(directory):
         source = directory / "variant.toml"
         save_variant(load_variant(DEFAULT_CONFIG), source)
         app = DesktopApp(root, source)
+        # Presentation smoke checks; the hidden window must not animate.
+        if len(app.dock_buttons) != len(app.notebook.tabs()) or len(app.dock_buttons) != 6:
+            raise RuntimeError("Horizon dock does not expose all pages.")
+        app.toggle_focus()
+        app.toggle_focus()
+        app.toggle_compact()
+        app.toggle_compact()
+        app.set_running(True)
+        app.set_running(False)
+        if app.indicator.timer is not None:
+            raise RuntimeError("Horizon indicator left a timer running.")
         app.fields[WALL_CP_FLAG][1].set(True)
         app.fields[f"{NEAR_WALL_PATH}.temperature_k"][1].set("1500")
         if "operating.use_directive_core" in app.fields:

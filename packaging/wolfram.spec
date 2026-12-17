@@ -1,10 +1,13 @@
 # -*- mode: python ; coding: utf-8 -*-
 import sys
+import subprocess
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_data_files
 
 root = Path(SPECPATH).parent
+icon = root / "packaging" / "horizon.ico"
+subprocess.check_call([sys.executable, str(root / "horizon_ui.py"), str(icon)])
 datas = [(str(root / name), ".") for name in ("Soplo_Table.csv", "variant.toml")]
 datas.extend((str(table), "sections") for table in sorted((root / "sections").glob("*.csv"))
              if table.name == "appendix_a_properties.csv" or table.name.startswith("figure_"))
@@ -34,6 +37,6 @@ if sys.platform == "win32":
 pyz = PYZ(analysis.pure)
 exe = EXE(
     pyz, analysis.scripts, [], exclude_binaries=True, name="Q.cold",
-    console=False, upx=False,
+    console=False, upx=False, icon=str(icon),
 )
 app = COLLECT(exe, analysis.binaries, analysis.datas, name="Q.cold", upx=False)

@@ -24,6 +24,7 @@ UninstallDisplayIcon={app}\Q.cold.exe
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=horizon.ico
 
 [Languages]
 Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
