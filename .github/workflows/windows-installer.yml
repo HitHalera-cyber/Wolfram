@@ -57,8 +57,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install and test the packaged app
         run: |
-          $installDir = Join-Path $env:RUNNER_TEMP "Q.cold smoke install"
-          $reportDir = Join-Path $env:RUNNER_TEMP "Q.cold smoke reports"
+          $installDir = Join-Path $env:RUNNER_TEMP "Q.cold проверка установки"
+          $reportDir = Join-Path $env:LOCALAPPDATA "Q.cold smoke reports\Рабочий стол"
+          "QCOLD_SMOKE_REPORTS=$reportDir" >> $env:GITHUB_ENV
           $oldInternal = Join-Path $installDir "_internal"
           New-Item -ItemType Directory -Force $oldInternal | Out-Null
           Set-Content (Join-Path $oldInternal "old-runtime.txt") "Previous version"
@@ -94,7 +95,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Q.cold-Word-generated
-          path: ${{ runner.temp }}/Q.cold smoke reports/cooling_report.docx
+          path: ${{ env.QCOLD_SMOKE_REPORTS }}/cooling_report.docx
           if-no-files-found: error
 
   word-example:

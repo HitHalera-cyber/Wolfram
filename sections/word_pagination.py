@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from lxml import etree
@@ -68,6 +68,23 @@ def bundled_writer():
     return soffice if soffice.is_file() else None
 
 
+def _windows_short_path(path):
+    if sys.platform != "win32":
+        return path
+    import ctypes
+    from ctypes import wintypes
+
+    short_path = ctypes.WinDLL("kernel32", use_last_error=True).GetShortPathNameW
+    short_path.argtypes = (wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD)
+    short_path.restype = wintypes.DWORD
+    size = short_path(str(path), None, 0)
+    if size:
+        buffer = ctypes.create_unicode_buffer(size)
+        if 0 < short_path(str(path), buffer, size) < size:
+            return Path(buffer.value)
+    return path
+
+
 def _libreoffice_pages(path, work):
     soffice = bundled_writer() or shutil.which("soffice") or shutil.which("libreoffice")
     pdfinfo = shutil.which("pdfinfo")
@@ -80,12 +97,19 @@ def _libreoffice_pages(path, work):
     export = 'pdf:writer_pdf_Export:{"ExportBookmarksToPDFDestination":{"type":"boolean","value":"true"}}'
     pdf = work / path.with_suffix(".pdf").name
     pdf.unlink(missing_ok=True)
+    render_dir = _windows_short_path(work)
+    if Path(soffice).is_absolute():
+        soffice = _windows_short_path(Path(soffice))
     subprocess.run(
-        [soffice, f"-env:UserInstallation={(work / 'profile').as_uri()}", "--headless",
-         "--convert-to", export, "--outdir", str(work), str(path)],
-        check=True, timeout=90, capture_output=True,
+        [soffice, f"-env:UserInstallation={(render_dir / 'profile').as_uri()}", "--headless",
+         "--norestore", "--nodefault", "--nofirststartwizard",
+         "--convert-to", export, "--outdir", str(render_dir), path.name],
+        cwd=render_dir, env={**os.environ, "TEMP": str(render_dir), "TMP": str(render_dir)},
+        check=True, timeout=150, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
     )
+    if not pdf.is_file():
+        raise FileNotFoundError("LibreOffice did not create the pagination PDF.")
     with ZipFile(path) as report:
         document = etree.fromstring(report.read(DOCUMENT_XML))
     numbering = document.find(f".//{W}sectPr/{W}pgNumType")
@@ -113,9 +137,9 @@ def cache_pages(path, *, required=False):
     path = Path(path).resolve()
     if has_page_numbers(path):
         return True
-    with TemporaryDirectory(prefix="qcold-word-", dir=path.parent) as directory:
+    with TemporaryDirectory(prefix="qcold-word-", ignore_cleanup_errors=sys.platform == "win32") as directory:
         work = Path(directory)
-        candidate = work / path.name
+        candidate = work / "report.docx"
         swap = work / "next.docx"
         shutil.copyfile(path, candidate)
         for attempt in range(5):
@@ -132,12 +156,16 @@ def cache_pages(path, *, required=False):
             heading_pages = {}
             missing = targets
             failures = []
-            layouts = (lambda source: _libreoffice_pages(source, work), _word_pages)
-            for layout in layouts:
+            layouts = (("LibreOffice", lambda source: _libreoffice_pages(source, work)),
+                       ("Word", _word_pages))
+            for engine, layout in layouts:
                 try:
                     pages = layout(candidate)
-                except (OSError, subprocess.SubprocessError) as error:
-                    failures.append(str(error))
+                except subprocess.TimeoutExpired as error:
+                    failures.append(f"{engine} не завершил разметку за {error.timeout:g} с")
+                    continue
+                except (OSError, subprocess.SubprocessError):
+                    failures.append(f"{engine} не смог обработать документ")
                     continue
                 if len(targets - pages.keys()) < len(missing):
                     missing = targets - pages.keys()
@@ -149,14 +177,13 @@ def cache_pages(path, *, required=False):
                 pages = heading_pages
                 if not pages or required:
                     if required:
-                        details = ", ".join(sorted(missing)[:8])
-                        raise RuntimeError(f"Не удалось определить страницы отчёта. Закладок без страниц: "
-                                           f"{len(missing)} ({details}). {' '.join(failures)}")
+                        details = ", ".join(failures) or f"без номера осталось {len(missing)} закладок"
+                        raise RuntimeError(f"Не удалось оформить оглавление и таблицы: {details}.")
                     return False
             if split_tables(document.find(W + "body"), pages):
                 if attempt == 4:
                     if required:
-                        raise RuntimeError("Word table pagination did not stabilize.")
+                        raise RuntimeError("Разбивка таблиц не стабилизировалась. Отчёт не заменён.")
                     return False
                 _replace_document(candidate, swap, document)
                 swap.replace(candidate)
@@ -171,8 +198,15 @@ def cache_pages(path, *, required=False):
                 for child in list(paragraph.findall(W + "r")):
                     if child.find(W + "fldChar") is not None or child.find(W + "instrText") is not None:
                         paragraph.remove(child)
-            _replace_document(candidate, swap, document)
-            swap.replace(path)
+            # The report can be on a different drive from the temporary directory.
+            # Replace it only after the complete file is staged on its own drive.
+            with NamedTemporaryFile(prefix=".qcold-", suffix=".docx", dir=path.parent, delete=False) as file:
+                replacement = Path(file.name)
+            try:
+                _replace_document(candidate, replacement, document)
+                replacement.replace(path)
+            finally:
+                replacement.unlink(missing_ok=True)
             return True
 
 

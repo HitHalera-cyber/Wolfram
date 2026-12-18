@@ -1420,7 +1420,7 @@ def verify_packaged_app(directory):
         log.write_text("Starting Q.cold smoke test\n", encoding="utf-8")
         root = tk.Tk()
         root.withdraw()
-        source = directory / "variant.toml"
+        source = directory / "Вариант.toml"
         save_variant(load_variant(DEFAULT_CONFIG), source)
         app = DesktopApp(root, source)
         from sections.coolant_flow import coolprop_properties
