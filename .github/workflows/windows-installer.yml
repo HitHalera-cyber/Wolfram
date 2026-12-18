@@ -57,7 +57,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install and test the packaged app
         run: |
-          $installDir = Join-Path $env:RUNNER_TEMP "Q.cold проверка установки"
+          $installDir = Join-Path $env:RUNNER_TEMP "Q.cold smoke install"
           $reportDir = Join-Path $env:LOCALAPPDATA "Q.cold smoke reports\Рабочий стол"
           "QCOLD_SMOKE_REPORTS=$reportDir" >> $env:GITHUB_ENV
           $oldInternal = Join-Path $installDir "_internal"
@@ -74,6 +74,9 @@ jobs:
           if (Get-ChildItem $oldInternal -File -Recurse | Where-Object { $_.Name -eq "ucrtbase.dll" -or $_.Name -like "api-ms-win-crt-*.dll" }) {
             throw "A copy of the build host UCRT was installed"
           }
+          $unicodeInstallDir = Join-Path $env:RUNNER_TEMP "Q.cold проверка установки"
+          Move-Item -LiteralPath $installDir -Destination $unicodeInstallDir
+          $installDir = $unicodeInstallDir
           $originalPath = $env:PATH
           try {
             $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
