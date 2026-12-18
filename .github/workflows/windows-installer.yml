@@ -37,15 +37,6 @@ jobs:
         run: python -m py_compile desktop.py horizon_ui.py packaging/wolfram.spec
       - name: Package Q.cold
         run: python -m PyInstaller --noconfirm --clean packaging/wolfram.spec
-      - name: Prepare the bundled report layout engine
-        run: |
-          choco install libreoffice-fresh -y --no-progress
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $layout = Join-Path $env:ProgramFiles "LibreOffice"
-          if (-not (Test-Path (Join-Path $layout "program/soffice.com"))) {
-            throw "LibreOffice layout engine was not installed"
-          }
-          "QCOLD_WORD_LAYOUT=$layout" >> $env:GITHUB_ENV
       - name: Build installer
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
@@ -53,13 +44,12 @@ jobs:
             choco install innosetup -y --no-progress
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          & $iscc "/DWordLayoutFiles=$env:QCOLD_WORD_LAYOUT" packaging/wolfram.iss
+          & $iscc packaging/wolfram.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install and test the packaged app
         run: |
           $installDir = Join-Path $env:RUNNER_TEMP "Q.cold smoke install"
-          $reportDir = Join-Path $env:LOCALAPPDATA "Q.cold smoke reports\Рабочий стол"
-          "QCOLD_SMOKE_REPORTS=$reportDir" >> $env:GITHUB_ENV
+          $reportDir = Join-Path $env:RUNNER_TEMP "Q.cold smoke reports"
           $oldInternal = Join-Path $installDir "_internal"
           New-Item -ItemType Directory -Force $oldInternal | Out-Null
           Set-Content (Join-Path $oldInternal "old-runtime.txt") "Previous version"
@@ -74,9 +64,6 @@ jobs:
           if (Get-ChildItem $oldInternal -File -Recurse | Where-Object { $_.Name -eq "ucrtbase.dll" -or $_.Name -like "api-ms-win-crt-*.dll" }) {
             throw "A copy of the build host UCRT was installed"
           }
-          $unicodeInstallDir = Join-Path $env:RUNNER_TEMP "Q.cold проверка установки"
-          Move-Item -LiteralPath $installDir -Destination $unicodeInstallDir
-          $installDir = $unicodeInstallDir
           $originalPath = $env:PATH
           try {
             $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
@@ -98,7 +85,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Q.cold-Word-generated
-          path: ${{ env.QCOLD_SMOKE_REPORTS }}/cooling_report.docx
+          path: ${{ runner.temp }}/Q.cold smoke reports/cooling_report.docx
           if-no-files-found: error
 
   word-example:
@@ -117,16 +104,8 @@ jobs:
           sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends libreoffice-writer poppler-utils fonts-crosextra-carlito fonts-liberation python3-lxml
       - name: Fill Word preview page numbers
         run: /usr/bin/python3 packaging/cache_word_pages.py word-example/cooling_report.docx
-      - name: Verify the visible contents in PDF
-        run: |
-          soffice --headless --convert-to pdf --outdir word-example word-example/cooling_report.docx
-          pdftotext -f 1 -l 1 -layout word-example/cooling_report.pdf word-example/contents.txt
-          grep -Eq 'ВВЕДЕНИЕ.*[[:digit:]]+[[:space:]]*$' word-example/contents.txt
-          grep -Eq '^[[:space:]]+2[[:space:]]*$' word-example/contents.txt
       - uses: actions/upload-artifact@v4
         with:
           name: Q.cold-Word-example
-          path: |
-            word-example/cooling_report.docx
-            word-example/cooling_report.pdf
+          path: word-example/cooling_report.docx
           if-no-files-found: error

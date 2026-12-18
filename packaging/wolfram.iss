@@ -1,5 +1,5 @@
 #define AppName "Q.cold"
-#define AppVersion "0.1.35"
+#define AppVersion "0.1.36"
 #ifndef AppFiles
   #define AppFiles "..\dist\Q.cold"
 #endif
@@ -40,10 +40,6 @@ Type: files; Name: "{autodesktop}\Wolfram.lnk"
 
 [Files]
 Source: "{#AppFiles}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
-
-#ifdef WordLayoutFiles
-Source: "{#WordLayoutFiles}\*"; DestDir: "{app}\word-layout"; Flags: ignoreversion recursesubdirs createallsubdirs
-#endif
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked

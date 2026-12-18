@@ -1,4 +1,3 @@
 -r sections/requirements.txt
 tomlkit>=0.13,<1
 CoolProp>=7.2,<8
-pypdf>=5,<7
