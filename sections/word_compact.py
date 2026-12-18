@@ -1,5 +1,6 @@
 """Build a compact report from the actual calculation tables and figures."""
 
+from decimal import Decimal
 import re
 from docx.oxml import OxmlElement
 from docx.text.paragraph import Paragraph
@@ -83,11 +84,11 @@ def compact_report(doc):
         ('№ сеч.','x, м','D, м','D/Dкр','F, м²','F/Fкр','Δx, м','Δs, м','ΔS, м²','№ уч.'),
         ('Параметр','Значение'),
         ('№ сеч.','Число рёбер','Шаг, мм','Номин. шаг, мм','Площадь, м²','dг, мм','D₀,₅h, м','kₙ'),
-        ('№ сеч.','x, м','λ','β','S','Tст/T₀','qконв, Вт/м²','qл, Вт/м²','qΣ, Вт/м²'),
+        ('№ сеч.','x, м','λ','β','S','Tст/T₀','qконв, МВт/м²','qл, МВт/м²','qΣ, МВт/м²'),
         ('№ сеч.','Tохл, К','Δcₚ, %','cₚ, Дж/(кг·К)','λ, Вт/(м·К)','μ, мкПа·с'),
         ('№ сеч.','Kохл','u, м/с','α, кВт/(м²·К)','E','ηр'),
         ('№ сеч.','x, м','Tст,г, К','Tг, К'),
-        ('№ сеч.','x, м','S','qконв, Вт/м²','qΣ, Вт/м²','Tохл, К','Tст,г, К','Tст,охл, К'),
+        ('№ сеч.','x, м','S','qконв, МВт/м²','qΣ, МВт/м²','Tохл, К','Tст,г, К','Tст,охл, К'),
         ('№ сеч.','Re','Δ/dг','Reгр','ζ','l, м','Δp, МПа')]
     def tbl(i,caption):
         para(caption,'a5',keep=True)
@@ -113,6 +114,13 @@ def compact_report(doc):
         for cell, label in zip(table.rows[0].cells,headers[i],strict=True):
             cell.text=label
         for ri,row in enumerate(table.rows):
+            if ri:
+                for column in {4:(6,7,8),8:(3,4)}.get(i,()):
+                    cell=row.cells[column]
+                    value=cell.text.strip()
+                    if value and value!='—':
+                        mw=format(Decimal(value.replace(',','.')).scaleb(-6).normalize(),'f')
+                        cell.text=mw.replace('.',',')
             pr=row._tr.get_or_add_trPr()
             header=pr.find(W+'tblHeader')
             if ri==0 and header is None:
@@ -121,6 +129,12 @@ def compact_report(doc):
                 pr.remove(header)
             for cell in row.cells:
                 for p in cell.paragraphs:
+                    for run in p.runs:
+                        props=run._r.find(W+'rPr')
+                        if props is not None:
+                            for child in list(props):
+                                if child.tag in {W+'spacing',W+'fitText',W+'w'}:
+                                    props.remove(child)
                     p.paragraph_format.space_before=p.paragraph_format.space_after=Pt(0)
                     p.paragraph_format.line_spacing=1
                     p.paragraph_format.first_line_indent=Pt(0)
