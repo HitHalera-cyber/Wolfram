@@ -1365,7 +1365,7 @@ class DesktopApp:
         if has_page_numbers(self.word_export_path):
             self.status.set(f"Отчёт Word сохранён · {self.word_export_path}")
         else:
-            self.status.set("Отчёт Word сохранён. Обнови содержание в Word через F9.")
+            self.status.set("Отчёт сохранён без разбивки по страницам. Для полного экспорта нужен Word или LibreOffice.")
 
     def open_report(self, name):
         path = self.word_export_path if name == "word_path" else getattr(self.result, name)
@@ -1520,8 +1520,16 @@ def verify_packaged_app(directory):
             raise RuntimeError("The Word report page layout does not match the report format.")
         if any("{{" in paragraph.text for paragraph in word_report.paragraphs):
             raise RuntimeError("The Word report contains an unfilled template field.")
+        for run in word_report._element.iter(qn("w:r")):
+            if run.find(qn("w:t")) is None:
+                continue
+            fonts = run.find(f"{qn('w:rPr')}/{qn('w:rFonts')}")
+            size = run.find(f"{qn('w:rPr')}/{qn('w:sz')}")
+            if (fonts is None or fonts.get(qn("w:ascii")) != "Times New Roman"
+                    or size is None or size.get(qn("w:val")) != "28"):
+                raise RuntimeError("The Word report contains text outside Times New Roman 14.")
         report_tables = word_report.tables
-        if len(report_tables) != 9 or len(report_tables[1].rows) < 22:
+        if len(report_tables) != 9 or len(report_tables[1].rows) < 14:
             raise RuntimeError("The original Word tables or shortened section list were lost.")
         if report_tables[2].rows[-2].cells[-1].text != "4":
             raise RuntimeError("The Word report omitted the outer wall thickness.")

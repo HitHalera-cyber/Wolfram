@@ -10,6 +10,29 @@ OFFICE = "{urn:schemas-microsoft-com:office:office}"
 DISPLAY_TAIL = re.compile(r"[\s.,;]*(?:(?:мм|м|Па|МПа|кг/м|кДж/кг\*К|Вт/м)[²³23]?)?[\s.,;]*$")
 
 
+def set_report_font(run):
+    properties = run.find(W + "rPr")
+    if properties is None:
+        properties = etree.Element(W + "rPr")
+        run.insert(0, properties)
+    for name in ("rFonts", "sz", "szCs"):
+        old = properties.find(W + name)
+        if old is not None:
+            properties.remove(old)
+    properties.insert(0, etree.Element(W + "rFonts", {
+        W + script: "Times New Roman" for script in ("ascii", "hAnsi", "eastAsia", "cs")
+    }))
+    for name in ("sz", "szCs"):
+        size = etree.Element(W + name, {W + "val": "28"})
+        tail = next((child for child in properties if etree.QName(child).localname in
+                     {"highlight", "u", "effect", "bdr", "shd", "fitText", "vertAlign", "rtl", "cs", "lang",
+                      "eastAsianLayout", "specVanish", "oMath", "rPrChange"}), None)
+        if tail is None:
+            properties.append(size)
+        else:
+            tail.addprevious(size)
+
+
 def format_equations(body):
     """Keep vector previews of the legacy equations without activating MathType."""
     section = body.find(W + "sectPr")
@@ -107,9 +130,9 @@ def split_tables(body, pages):
                     etree.SubElement(props, W + name)
                 etree.SubElement(props, W + "ind", {W + "firstLine": "0"})
                 etree.SubElement(props, W + "jc", {W + "val": "left"})
-                etree.SubElement(etree.SubElement(note, W + "r"), W + "t").text = (
-                    f"Продолжение таблицы {reference[1]}"
-                )
+                run = etree.SubElement(note, W + "r")
+                etree.SubElement(run, W + "t").text = f"Продолжение таблицы {reference[1]}"
+                set_report_font(run)
                 continuation = etree.Element(W + "tbl")
                 for properties in list(table)[:2]:
                     if properties.tag != W + "tr":

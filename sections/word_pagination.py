@@ -16,10 +16,9 @@ from .word_layout import split_tables
 DOCUMENT_XML = "word/document.xml"
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
-DESTINATION = re.compile(r'^\s*(\d+)\s+\[.*\]\s+"((?:5F|_)Toc\d+|QcRow\d+)"\s*$')
+DESTINATION = re.compile(r'^\s*(\d+)\s+\[.*\]\s+"((?:5F|_)Toc\d+|Qc(?:Row|Head)\d+)"\s*$')
 WORD_LAYOUT = r"""
 $ErrorActionPreference = 'Stop'
-if (-not (Test-Path 'Registry::HKEY_CLASSES_ROOT\Word.Application\CLSID')) { exit 2 }
 $word = $null
 $document = $null
 try {
@@ -31,10 +30,15 @@ try {
     $document.Bookmarks.ShowHidden = $true
     $document.Repaginate()
     foreach ($bookmark in $document.Bookmarks) {
-        if ($bookmark.Name -match '^(_Toc|QcRow)\d+$') {
+        if ($bookmark.Name -match '^(_Toc|QcRow|QcHead)\d+$') {
             $range = $bookmark.Range
             $range.Collapse(1)
-            Write-Output ($bookmark.Name + ' ' + $range.Information(1))
+            try {
+                $page = $range.Information(1)
+            } catch {
+                $page = $range.GetType().InvokeMember('Information', 'GetProperty', $null, $range, @(1))
+            }
+            Write-Output ($bookmark.Name + ' ' + $page)
         }
     }
 } finally {
@@ -47,28 +51,24 @@ try {
 def _word_pages(path):
     if sys.platform != "win32":
         return {}
-    import winreg
-
-    try:
-        with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, r"Word.Application\CLSID"):
-            pass
-    except OSError:
-        return {}
-
     powershell = Path(os.environ.get("SystemRoot", r"C:\Windows"))
     powershell /= "System32/WindowsPowerShell/v1.0/powershell.exe"
     output = subprocess.check_output(
         [powershell, "-NoProfile", "-NonInteractive", "-Command", WORD_LAYOUT],
-        env={**os.environ, "QCOLD_WORD_PATH": str(path)}, text=True, timeout=90,
+        env={**os.environ, "QCOLD_WORD_PATH": str(path)}, text=True, timeout=45, stderr=subprocess.PIPE,
         creationflags=subprocess.CREATE_NO_WINDOW,
     )
-    return dict(re.findall(r"^((?:_Toc|QcRow)\d+)\s+([1-9]\d*)\s*$", output, re.MULTILINE))
+    return dict(re.findall(r"^((?:_Toc|QcRow|QcHead)\d+)\s+([1-9]\d*)\s*$", output, re.MULTILINE))
 
 
 def _libreoffice_pages(path, work):
     soffice = shutil.which("soffice") or shutil.which("libreoffice")
     pdfinfo = shutil.which("pdfinfo")
-    if not soffice or not pdfinfo:
+    if not soffice and sys.platform == "win32":
+        roots = (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)"))
+        soffice = next((str(exe) for root in roots if root
+                        if (exe := Path(root) / "LibreOffice/program/soffice.com").is_file()), None)
+    if not soffice:
         return {}
     export = 'pdf:writer_pdf_Export:{"ExportBookmarksToPDFDestination":{"type":"boolean","value":"true"}}'
     pdf = work / path.with_suffix(".pdf").name
@@ -78,14 +78,19 @@ def _libreoffice_pages(path, work):
          "--convert-to", export, "--outdir", str(work), str(path)],
         check=True, timeout=90, capture_output=True,
     )
-    output = subprocess.check_output([pdfinfo, "-dests", str(pdf)],
-                                     text=True, timeout=15)
     with ZipFile(path) as report:
         document = etree.fromstring(report.read(DOCUMENT_XML))
     numbering = document.find(f".//{W}sectPr/{W}pgNumType")
     offset = int(numbering.get(W + "start", "1")) - 1 if numbering is not None else 0
-    return {match[2].replace("5FToc", "_Toc"): str(int(match[1]) + offset) for line in output.splitlines()
-            if (match := DESTINATION.fullmatch(line))}
+    if pdfinfo:
+        output = subprocess.check_output([pdfinfo, "-dests", str(pdf)], text=True, timeout=15)
+        return {match[2].replace("5FToc", "_Toc"): str(int(match[1]) + offset) for line in output.splitlines()
+                if (match := DESTINATION.fullmatch(line))}
+    from pypdf import PdfReader
+
+    reader = PdfReader(pdf)
+    return {name.replace("5FToc", "_Toc"): str(reader.get_destination_page_number(destination) + 1 + offset)
+            for name, destination in reader.named_destinations.items()}
 
 
 def _replace_document(path, replacement, document):
@@ -116,18 +121,27 @@ def cache_pages(path, *, required=False):
             rows = {node.get(W + "name") for node in document.iter(W + "bookmarkStart")
                     if node.get(W + "name", "").startswith("QcRow")}
             targets = fields.keys() | rows
+            heading_pages = {}
             for layout in (_word_pages, lambda source: _libreoffice_pages(source, work)):
                 try:
                     pages = layout(candidate)
                 except (OSError, subprocess.SubprocessError):
                     continue
-                if fields and targets <= pages.keys():
-                    break
+                if fields and fields.keys() <= pages.keys():
+                    if targets <= pages.keys():
+                        break
+                    heading_pages = pages
             else:
-                if required:
-                    raise RuntimeError("Could not resolve all report headings and table rows.")
-                return False
+                pages = heading_pages
+                if not pages or required:
+                    if required:
+                        raise RuntimeError("Could not resolve all report headings and table rows.")
+                    return False
             if split_tables(document.find(W + "body"), pages):
+                if attempt == 4:
+                    if required:
+                        raise RuntimeError("Word table pagination did not stabilize.")
+                    return False
                 _replace_document(candidate, swap, document)
                 swap.replace(candidate)
                 continue
@@ -144,9 +158,7 @@ def cache_pages(path, *, required=False):
             _replace_document(candidate, swap, document)
             swap.replace(path)
             return True
-        if required:
-            raise RuntimeError("Word table pagination did not stabilize.")
-        return False
+
 
 
 def has_page_numbers(path):

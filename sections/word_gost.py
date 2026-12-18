@@ -6,6 +6,8 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
 
+from .word_layout import W, set_report_font
+
 
 def format_page_layout(path):
     report = Document(path)
@@ -37,6 +39,10 @@ def format_page_layout(path):
         field.set(qn("w:instr"), " PAGE ")
         field.append(OxmlElement("w:r"))
         footer._p.append(field)
+    for root in (report._element, *(section.footer._element for section in report.sections)):
+        for run in root.iter(W + "r"):
+            if run.find(W + "t") is not None or any(parent.tag == W + "fldSimple" for parent in run.iterancestors()):
+                set_report_font(run)
     settings = report.settings.element
     update = settings.find(qn("w:updateFields"))
     if update is None:

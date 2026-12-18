@@ -16,7 +16,7 @@ HEADING_LEVELS = {"a": 1, "1": 1, "2": 2}
 def format_contents_styles(styles):
     for style_id, indent in (("11", Cm(0)), ("21", Cm(0.5))):
         style = ParagraphStyle(styles.find(f"{W}style[@{W}styleId='{style_id}']"))
-        style.font.size = Pt(12)
+        style.font.size = Pt(14)
         layout = style.paragraph_format
         layout.alignment = WD_ALIGN_PARAGRAPH.LEFT
         layout.left_indent = indent
@@ -73,17 +73,10 @@ def rebuild_contents(body):
         if not title:
             continue
 
-        mark = next(
-            (mark for mark in heading.findall(W + "bookmarkStart") if mark.get(W + "name", "").startswith("_Toc")),
-            None,
-        )
-        if mark is None:
-            anchor = f"_Toc{bookmark_id}"
-            heading.insert(1, etree.Element(W + "bookmarkStart", {W + "id": str(bookmark_id), W + "name": anchor}))
-            etree.SubElement(heading, W + "bookmarkEnd", {W + "id": str(bookmark_id)})
-            bookmark_id += 1
-        else:
-            anchor = mark.get(W + "name")
+        anchor = f"QcHead{bookmark_id}"
+        heading.insert(1, etree.Element(W + "bookmarkStart", {W + "id": str(bookmark_id), W + "name": anchor}))
+        etree.SubElement(heading, W + "bookmarkEnd", {W + "id": str(bookmark_id)})
+        bookmark_id += 1
 
         layout = heading.get_or_add_pPr()
         layout.get_or_add_outlineLvl().val = level - 1

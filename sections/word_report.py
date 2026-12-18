@@ -30,7 +30,7 @@ from .word_layout import format_equations, mark_table_rows
 from .word_pagination import cache_pages
 
 TEMPLATE = Path(__file__).with_name("word_template.docx")
-SECTION_COUNT = 20
+SECTION_COUNT = 12
 SLOT = re.compile(r"\{\{([a-z_0-9]+)\}\}")
 PASSAGE_NAMES = {
     "rectangular": "прямоугольные рёбра",
@@ -385,21 +385,24 @@ def _format_body(body):
         ) else None
         is_caption = style == "a5" and text.startswith("Рисунок ")
         is_table_caption = style == "a5" and text.startswith("Таблица ")
-        is_figure = element.find(".//" + W + "drawing") is not None
+        is_figure = any(element.find(".//" + W + tag) is not None for tag in ("drawing", "pict"))
         is_equation = element.find(".//" + W + "object") is not None
-        if not (text or is_figure or is_equation or style) and all(
-            child.tag == W + "pPr" or (
-                child.tag == W + "r" and all(item.tag == W + "rPr" for item in child)
-            ) for child in element
-        ) and (properties is None or all(child.tag in {W + "rPr", W + "spacing"} for child in properties)):
+        if not (text or is_figure or is_equation or style in {"a", "1", "2", "a9"}) and not any(
+            node.tag in {W + "fldChar", W + "fldSimple", W + "bookmarkStart", W + "bookmarkEnd", W + "sectPr"}
+            for node in element.iter()
+        ):
             body.remove(element)
             continue
         layout = paragraph.paragraph_format
         layout.line_spacing = 1.5
         layout.space_before = Pt(0)
         layout.space_after = Pt(0)
-        if style in {"a", "1"}:
-            layout.page_break_before = True
+        layout.page_break_before = style == "a" and text == "ВВЕДЕНИЕ"
+        for page_break in element.findall(".//" + W + "br"):
+            if page_break.get(W + "type") == "page":
+                page_break.getparent().remove(page_break)
+        if style in {"a", "1", "2"}:
+            layout.space_before = Pt(8)
         if style in {"a", "a9"}:
             paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
             layout.first_line_indent = Pt(0)
@@ -444,6 +447,13 @@ def _format_table_rows(tables):
         for index, row in enumerate(table.tr_lst):
             properties = row.get_or_add_trPr()
             properties.insert_element_before(OxmlElement("w:cantSplit"), "w:trHeight", "w:tblHeader", "w:trPrChange")
+            for height in list(properties.findall(W + "trHeight")):
+                properties.remove(height)
+            for cell in row.tc_lst:
+                for element in cell.findall(W + "p"):
+                    layout = Paragraph(element, None).paragraph_format
+                    layout.line_spacing = 1
+                    layout.space_before = layout.space_after = Pt(0)
             if index < header_count:
                 properties.insert_element_before(OxmlElement("w:tblHeader"), "w:trPrChange")
 
