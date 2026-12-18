@@ -37,6 +37,15 @@ jobs:
         run: python -m py_compile desktop.py horizon_ui.py packaging/wolfram.spec
       - name: Package Q.cold
         run: python -m PyInstaller --noconfirm --clean packaging/wolfram.spec
+      - name: Prepare the bundled report layout engine
+        run: |
+          choco install libreoffice-fresh -y --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $layout = Join-Path $env:ProgramFiles "LibreOffice"
+          if (-not (Test-Path (Join-Path $layout "program/soffice.com"))) {
+            throw "LibreOffice layout engine was not installed"
+          }
+          "QCOLD_WORD_LAYOUT=$layout" >> $env:GITHUB_ENV
       - name: Build installer
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
@@ -44,7 +53,7 @@ jobs:
             choco install innosetup -y --no-progress
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          & $iscc packaging/wolfram.iss
+          & $iscc "/DWordLayoutFiles=$env:QCOLD_WORD_LAYOUT" packaging/wolfram.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install and test the packaged app
         run: |

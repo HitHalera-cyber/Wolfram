@@ -33,6 +33,44 @@ def set_report_font(run):
             tail.addprevious(size)
 
 
+def fit_numeric_cells(tables):
+    numeric = re.compile(r"[+−-]?(?:\d+(?:[,.]\d*)?|[,.]\d+)(?:[eE][+−-]?\d+)?")
+    for table in tables:
+        for cell in table.iter(W + "tc"):
+            paragraphs = cell.findall(W + "p")
+            if len(paragraphs) != 1:
+                continue
+            paragraph = paragraphs[0]
+            text_nodes = list(paragraph.iter(W + "t"))
+            value = "".join(node.text or "" for node in text_nodes).strip()
+            if not numeric.fullmatch(value):
+                continue
+            properties = cell.get_or_add_tcPr()
+            width = properties.find(W + "tcW")
+            if width is None or width.get(W + "type") != "dxa":
+                continue
+            available = int(width.get(W + "w")) - 240
+            if available <= 0:
+                continue
+            if properties.find(W + "noWrap") is None:
+                properties.insert_element_before(etree.Element(W + "noWrap"), W + "tcMar", W + "vAlign")
+            run = text_nodes[0].getparent()
+            run_props = run.get_or_add_rPr()
+            # Times New Roman digits at 14 pt are 7 pt wide. Condense only
+            # where the fixed grid cannot accommodate the value.
+            text_width = sum(140 if char.isdigit() else 92 for char in value)
+            if text_width > available:
+                for name in ("spacing", "fitText"):
+                    old = run_props.find(W + name)
+                    if old is not None:
+                        run_props.remove(old)
+                spacing = (available - text_width) // max(1, len(value) - 1)
+                run_props.insert_element_before(etree.Element(W + "spacing", {W + "val": str(spacing)}),
+                                                W + "w", W + "sz", W + "szCs")
+                fit = etree.Element(W + "fitText", {W + "val": str(available)})
+                run_props.insert_element_before(fit, W + "vertAlign", W + "rtl", W + "lang")
+
+
 def format_equations(body):
     """Keep vector previews of the legacy equations without activating MathType."""
     section = body.find(W + "sectPr")
@@ -46,6 +84,20 @@ def format_equations(body):
         if len(objects) != 1 or not DISPLAY_TAIL.fullmatch(text):
             continue
         number += 1
+        for inline in list(paragraph.iter(W + "tab")) + list(paragraph.iter(W + "br")):
+            if inline.getparent().tag == W + "r":
+                inline.getparent().remove(inline)
+        for shape in objects[0].xpath('.//*[local-name()="shape"]'):
+            shape_style = shape.get("style", "")
+            horizontal = re.search(r"width:([\d.]+)pt", shape_style)
+            vertical = re.search(r"height:([\d.]+)pt", shape_style)
+            if horizontal and vertical:
+                current = float(horizontal[1])
+                maximum = width / 20 - 125
+                if current > maximum > 0:
+                    height = float(vertical[1]) * maximum / current
+                    shape_style = shape_style.replace(horizontal[0], f"width:{maximum:.2f}pt", 1)
+                    shape.set("style", shape_style.replace(vertical[0], f"height:{height:.2f}pt", 1))
         props = paragraph.get_or_add_pPr()
         layout = props.get_or_add_spacing()
         layout.set(W + "before", "280")

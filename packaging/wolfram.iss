@@ -1,5 +1,5 @@
 #define AppName "Q.cold"
-#define AppVersion "0.1.31"
+#define AppVersion "0.1.32"
 #ifndef AppFiles
   #define AppFiles "..\dist\Q.cold"
 #endif
@@ -33,12 +33,17 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [InstallDelete]
 ; The frozen libraries belong to the application. User variants are stored outside this directory.
 Type: filesandordirs; Name: "{app}\_internal"
+Type: filesandordirs; Name: "{app}\word-layout"
 Type: files; Name: "{app}\Wolfram.exe"
 Type: files; Name: "{autoprograms}\Wolfram.lnk"
 Type: files; Name: "{autodesktop}\Wolfram.lnk"
 
 [Files]
 Source: "{#AppFiles}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+#ifdef WordLayoutFiles
+Source: "{#WordLayoutFiles}\*"; DestDir: "{app}\word-layout"; Flags: ignoreversion recursesubdirs createallsubdirs
+#endif
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked

@@ -18,7 +18,7 @@ def add_radiation(rows, config, chamber):
     p_h2o = chamber.pressure_pa * chamber.h2o_mole_fraction
     density = p_h2o * 18.01528 / (8314.46261815324 * temperature)
     p_co2 = chamber.pressure_pa * chamber.co2_mole_fraction
-    epsilon_h2o = 0.0
+    epsilon_h2o = base_h2o = 0.0
     beta_h2o = None
     extrapolate_high = config.get("extrapolate_h2o_beta_high", False)
     if type(extrapolate_high) is not bool:
@@ -27,7 +27,8 @@ def add_radiation(rows, config, chamber):
         beta_h2o = h2o_pressure_correction(
             temperature, density, density * length, extrapolate_high=extrapolate_high,
         )
-        epsilon_h2o = h2o_base_emissivity(temperature, density * length) * beta_h2o
+        base_h2o = h2o_base_emissivity(temperature, density * length)
+        epsilon_h2o = base_h2o * beta_h2o
     epsilon_co2 = co2_emissivity(temperature, p_co2 * length / 1e6) if p_co2 > 0 else 0.0
     if not (0 <= epsilon_h2o <= 1 and 0 <= epsilon_co2 <= 1):
         raise ValueError("По рис. 4.7 получена излучательная способность вне диапазона 0–1.")
@@ -44,6 +45,8 @@ def add_radiation(rows, config, chamber):
         else:
             fraction = 0.25 + 0.75 * min(x / ramp, 1)
         row["radiative_heat_flux_W_m2"] = chamber_flux * fraction
+        row["radiation_co2_emissivity"] = epsilon_co2
+        row["radiation_h2o_base_emissivity"] = base_h2o
         row["radiation_h2o_beta"] = beta_h2o
         row["radiation_h2o_beta_extrapolated"] = beta_h2o is not None and temperature > 3000
     return chamber_flux

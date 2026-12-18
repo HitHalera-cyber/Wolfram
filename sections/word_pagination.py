@@ -61,8 +61,15 @@ def _word_pages(path):
     return dict(re.findall(r"^((?:_Toc|QcRow|QcHead)\d+)\s+([1-9]\d*)\s*$", output, re.MULTILINE))
 
 
+def bundled_writer():
+    if sys.platform != "win32" or not getattr(sys, "frozen", False):
+        return None
+    soffice = Path(sys.executable).parent / "word-layout/program/soffice.com"
+    return soffice if soffice.is_file() else None
+
+
 def _libreoffice_pages(path, work):
-    soffice = shutil.which("soffice") or shutil.which("libreoffice")
+    soffice = bundled_writer() or shutil.which("soffice") or shutil.which("libreoffice")
     pdfinfo = shutil.which("pdfinfo")
     if not soffice and sys.platform == "win32":
         roots = (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)"))
@@ -77,6 +84,7 @@ def _libreoffice_pages(path, work):
         [soffice, f"-env:UserInstallation={(work / 'profile').as_uri()}", "--headless",
          "--convert-to", export, "--outdir", str(work), str(path)],
         check=True, timeout=90, capture_output=True,
+        creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
     )
     with ZipFile(path) as report:
         document = etree.fromstring(report.read(DOCUMENT_XML))
@@ -122,7 +130,8 @@ def cache_pages(path, *, required=False):
                     if node.get(W + "name", "").startswith("QcRow")}
             targets = fields.keys() | rows
             heading_pages = {}
-            for layout in (_word_pages, lambda source: _libreoffice_pages(source, work)):
+            layouts = (lambda source: _libreoffice_pages(source, work), _word_pages)
+            for layout in layouts:
                 try:
                     pages = layout(candidate)
                 except (OSError, subprocess.SubprocessError):

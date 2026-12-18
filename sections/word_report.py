@@ -26,8 +26,8 @@ from .word_contents import DOCUMENT_XML, STYLES_XML, W, format_contents_styles, 
 
 
 from .word_gost import format_page_layout
-from .word_layout import format_equations, mark_table_rows
-from .word_pagination import cache_pages
+from .word_layout import fit_numeric_cells, format_equations, mark_table_rows
+from .word_pagination import bundled_writer, cache_pages
 
 TEMPLATE = Path(__file__).with_name("word_template.docx")
 SECTION_COUNT = 12
@@ -283,8 +283,8 @@ def _fill_paragraphs(body, result, config, throat):
         "max_pitch_mm": f"{_value(cooling.get('max_pitch_mm') if 'rib_count' in throat else None)} мм",
         "nonisobaric": f"равной {_value(layer.get('nonisobaric_factor'))}",
         "prandtl": layer.get("prandtl"),
-        "radiation_co2": None,
-        "radiation_h2o": None,
+        "radiation_co2": result.rows[0].get("radiation_co2_emissivity"),
+        "radiation_h2o": result.rows[0].get("radiation_h2o_base_emissivity"),
         "radiation_beta": result.rows[0].get("radiation_h2o_beta"),
         "wall_emissivity": radiation.get("wall_emissivity"),
         "layer_transmission": radiation.get("layer_transmission"),
@@ -397,7 +397,7 @@ def _format_body(body):
         layout.line_spacing = 1.5
         layout.space_before = Pt(0)
         layout.space_after = Pt(0)
-        layout.page_break_before = style == "a" and text == "ВВЕДЕНИЕ"
+        layout.page_break_before = style == "a" and text in {"ВВЕДЕНИЕ", "ЗАКЛЮЧЕНИЕ"}
         for page_break in element.findall(".//" + W + "br"):
             if page_break.get(W + "type") == "page":
                 page_break.getparent().remove(page_break)
@@ -634,10 +634,20 @@ def write_word_report(path, result, config):
                     texts[0].text = replacement
                     for node in texts[1:]:
                         node.text = ""
+            index_heading = next(
+                element for element in body.findall(W + "p")
+                if "".join(node.text or "" for node in element.iter(W + "t")).strip() == "Индексы"
+            )
+            for element in [index_heading, *index_heading.itersiblings()]:
+                style = element.find(f"{W}pPr/{W}pStyle")
+                if style is not None and style.get(W + "val") == "1":
+                    break
+                body.remove(element)
             rebuild_contents(body)
             _fit_coolant_table(body, tables[5])
             _format_body(body)
             _format_table_rows(tables)
+            fit_numeric_cells(tables)
             format_equations(body)
             for field in body.iter(W + "fldChar"):
                 field.attrib.pop(W + "dirty", None)
@@ -660,7 +670,7 @@ def write_word_report(path, result, config):
                 if not name.startswith("word/embeddings/"):
                     report.writestr(name, replacements[name] if name in replacements else template.read(name))
         format_page_layout(temporary)
-        cache_pages(temporary)
+        cache_pages(temporary, required=bundled_writer() is not None)
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
