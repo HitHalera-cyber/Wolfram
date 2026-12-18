@@ -110,7 +110,7 @@ def rebuild_contents(body):
         entries.append(entry)
 
     first = entries[0]
-    opening = _field_char(first, "begin", dirty=True)
+    opening = _field_char(first, "begin")
     instruction = etree.SubElement(etree.SubElement(first, W + "r"), W + "instrText")
     instruction.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
     instruction.text = r' TOC \u \h \z '

@@ -11,10 +11,12 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from lxml import etree
 
+from .word_layout import split_tables
+
 DOCUMENT_XML = "word/document.xml"
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
-DESTINATION = re.compile(r'^\s*(\d+)\s+\[.*\]\s+"(?:5F|_)Toc(\d+)"\s*$')
+DESTINATION = re.compile(r'^\s*(\d+)\s+\[.*\]\s+"((?:5F|_)Toc\d+|QcRow\d+)"\s*$')
 WORD_LAYOUT = r"""
 $ErrorActionPreference = 'Stop'
 if (-not (Test-Path 'Registry::HKEY_CLASSES_ROOT\Word.Application\CLSID')) { exit 2 }
@@ -29,7 +31,7 @@ try {
     $document.Bookmarks.ShowHidden = $true
     $document.Repaginate()
     foreach ($bookmark in $document.Bookmarks) {
-        if ($bookmark.Name -match '^_Toc\d+$') {
+        if ($bookmark.Name -match '^(_Toc|QcRow)\d+$') {
             $range = $bookmark.Range
             $range.Collapse(1)
             Write-Output ($bookmark.Name + ' ' + $range.Information(1))
@@ -60,7 +62,7 @@ def _word_pages(path):
         env={**os.environ, "QCOLD_WORD_PATH": str(path)}, text=True, timeout=90,
         creationflags=subprocess.CREATE_NO_WINDOW,
     )
-    return dict(re.findall(r"^(_Toc\d+)\s+([1-9]\d*)\s*$", output, re.MULTILINE))
+    return dict(re.findall(r"^((?:_Toc|QcRow)\d+)\s+([1-9]\d*)\s*$", output, re.MULTILINE))
 
 
 def _libreoffice_pages(path, work):
@@ -69,50 +71,68 @@ def _libreoffice_pages(path, work):
     if not soffice or not pdfinfo:
         return {}
     export = 'pdf:writer_pdf_Export:{"ExportBookmarksToPDFDestination":{"type":"boolean","value":"true"}}'
+    pdf = work / path.with_suffix(".pdf").name
+    pdf.unlink(missing_ok=True)
     subprocess.run(
         [soffice, f"-env:UserInstallation={(work / 'profile').as_uri()}", "--headless",
          "--convert-to", export, "--outdir", str(work), str(path)],
         check=True, timeout=90, capture_output=True,
     )
-    output = subprocess.check_output([pdfinfo, "-dests", str(work / path.with_suffix(".pdf").name)],
+    output = subprocess.check_output([pdfinfo, "-dests", str(pdf)],
                                      text=True, timeout=15)
-    return {"_Toc" + match[2]: match[1] for line in output.splitlines()
+    return {match[2].replace("5FToc", "_Toc"): match[1] for line in output.splitlines()
             if (match := DESTINATION.fullmatch(line))}
 
 
+def _replace_document(path, replacement, document):
+    updated = etree.tostring(document, encoding="UTF-8", xml_declaration=True, standalone=True)
+    with ZipFile(path) as original, ZipFile(replacement, "w", compression=ZIP_DEFLATED) as output:
+        for name in original.namelist():
+            output.writestr(name, updated if name == DOCUMENT_XML else original.read(name))
+
+
 def cache_pages(path, *, required=False):
-    """Fill cached page references, preserving the original DOCX and its native fields."""
+    """Split tables at measured page breaks and cache the table of contents."""
     path = Path(path).resolve()
     with TemporaryDirectory(prefix="qcold-word-", dir=path.parent) as directory:
         work = Path(directory)
-        replacement = work / path.name
-        with ZipFile(path) as original:
-            document = etree.fromstring(original.read(DOCUMENT_XML))
+        candidate = work / path.name
+        swap = work / "next.docx"
+        shutil.copyfile(path, candidate)
+        for attempt in range(5):
+            with ZipFile(candidate) as original:
+                document = etree.fromstring(original.read(DOCUMENT_XML))
             fields = {}
             for field in document.iter(W + "fldSimple"):
                 parts = field.get(W + "instr", "").split()
                 if len(parts) == 2 and parts[0] == "PAGEREF":
                     fields[parts[1]] = field.find(f"{W}r/{W}t")
-            pages = {}
+            rows = {node.get(W + "name") for node in document.iter(W + "bookmarkStart")
+                    if node.get(W + "name", "").startswith("QcRow")}
+            targets = fields.keys() | rows
             for layout in (_word_pages, lambda source: _libreoffice_pages(source, work)):
                 try:
-                    pages = layout(path)
+                    pages = layout(candidate)
                 except (OSError, subprocess.SubprocessError):
                     continue
-                if fields and fields.keys() <= pages.keys():
+                if fields and targets <= pages.keys():
                     break
             else:
                 if required:
-                    raise RuntimeError(f"Could not resolve Word page numbers: {sorted(fields.keys() - pages.keys())}")
+                    raise RuntimeError("Could not resolve all report headings and table rows.")
                 return False
+            if split_tables(document.find(W + "body"), pages):
+                _replace_document(candidate, swap, document)
+                swap.replace(candidate)
+                continue
             for anchor, field in fields.items():
                 field.text = pages[anchor]
-            updated = etree.tostring(document, encoding="UTF-8", xml_declaration=True, standalone=True)
-            with ZipFile(replacement, "w", compression=ZIP_DEFLATED) as output:
-                for name in original.namelist():
-                    output.writestr(name, updated if name == DOCUMENT_XML else original.read(name))
-        replacement.replace(path)
-    return True
+            _replace_document(candidate, swap, document)
+            swap.replace(path)
+            return True
+        if required:
+            raise RuntimeError("Word table pagination did not stabilize.")
+        return False
 
 
 def has_page_numbers(path):

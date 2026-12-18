@@ -1503,8 +1503,12 @@ def verify_packaged_app(directory):
         targets = {field.get(qn("w:instr")).split()[1] for field in content_fields}
         if len(targets) < 15 or not targets <= bookmarks or len(contents) != 1 or r"\u" not in contents[0].split():
             raise RuntimeError("The Word contents lack updatable page references.")
-        if not any(node.get(qn("w:dirty")) == "true" for node in word_report._element.iter(qn("w:fldChar"))):
-            raise RuntimeError("The Word contents are not marked for update.")
+        if list(word_report._element.iter(qn("w:object"))):
+            raise RuntimeError("The Word report contains active legacy equation objects.")
+        if not any(paragraph.text.rstrip().endswith("(1)") for paragraph in word_report.paragraphs):
+            raise RuntimeError("The Word report omitted equation numbers.")
+        if any(node.get(qn("w:dirty")) == "true" for node in word_report._element.iter(qn("w:fldChar"))):
+            raise RuntimeError("The Word report requests automatic field updates.")
         section = word_report.sections[-1]
         table_width = sum(column.width for column in report_tables[5].columns)
         if table_width > section.page_width - section.left_margin - section.right_margin:

@@ -73,5 +73,5 @@ def format_page_layout(path):
     if update is None:
         update = OxmlElement("w:updateFields")
         settings.append(update)
-    update.set(qn("w:val"), "true")
+    update.set(qn("w:val"), "false")
     report.save(path)

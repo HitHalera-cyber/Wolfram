@@ -26,6 +26,7 @@ from .word_contents import DOCUMENT_XML, STYLES_XML, W, format_contents_styles, 
 
 
 from .word_gost import add_front_matter, format_page_layout
+from .word_layout import format_equations, mark_table_rows
 from .word_pagination import cache_pages
 
 TEMPLATE = Path(__file__).with_name("word_template.docx")
@@ -628,6 +629,10 @@ def write_word_report(path, result, config):
             _format_body(body)
             add_front_matter(body, result, config)
             _format_table_rows(tables)
+            format_equations(body)
+            for field in body.iter(W + "fldChar"):
+                field.attrib.pop(W + "dirty", None)
+            mark_table_rows(body)
             styles = parse_xml(template.read(STYLES_XML))
             format_contents_styles(styles)
             replacements[STYLES_XML] = etree.tostring(
@@ -636,8 +641,15 @@ def write_word_report(path, result, config):
             replacements[DOCUMENT_XML] = etree.tostring(
                 document, encoding="UTF-8", xml_declaration=True, standalone=True,
             )
+            relationships = "word/_rels/document.xml.rels"
+            rels = etree.fromstring(template.read(relationships))
+            for rel in list(rels):
+                if rel.get("Type", "").endswith("/oleObject"):
+                    rels.remove(rel)
+            replacements[relationships] = etree.tostring(rels, encoding="UTF-8", xml_declaration=True)
             for name in template.namelist():
-                report.writestr(name, replacements[name] if name in replacements else template.read(name))
+                if not name.startswith("word/embeddings/"):
+                    report.writestr(name, replacements[name] if name in replacements else template.read(name))
         format_page_layout(temporary)
         cache_pages(temporary)
         temporary.replace(path)
