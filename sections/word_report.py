@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from io import BytesIO
+import logging
 from pathlib import Path
 import re
 from tempfile import NamedTemporaryFile
@@ -27,7 +28,7 @@ from .word_contents import DOCUMENT_XML, STYLES_XML, W, format_contents_styles, 
 
 from .word_gost import format_page_layout
 from .word_layout import fit_numeric_cells, format_equations, mark_table_rows, split_coolant_columns
-from .word_pagination import bundled_writer, cache_pages
+from .word_pagination import cache_pages
 
 TEMPLATE = Path(__file__).with_name("word_template.docx")
 SECTION_COUNT = 12
@@ -672,8 +673,13 @@ def write_word_report(path, result, config):
                 if not name.startswith("word/embeddings/"):
                     report.writestr(name, replacements[name] if name in replacements else template.read(name))
         format_page_layout(temporary)
-        cache_pages(temporary, required=bundled_writer() is not None)
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
+    # The report is usable as soon as the DOCX has been written.
+    # Pagination enriches it in a separate atomic step.
+    try:
+        cache_pages(path)
+    except Exception:
+        logging.getLogger(__name__).exception("Word pagination failed after saving the DOCX")
     return path

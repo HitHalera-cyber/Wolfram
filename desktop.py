@@ -1365,7 +1365,7 @@ class DesktopApp:
         if has_page_numbers(self.word_export_path):
             self.status.set(f"Отчёт Word сохранён · {self.word_export_path}")
         else:
-            self.status.set("Отчёт сохранён без разбивки по страницам. Для полного экспорта нужен Word или LibreOffice.")
+            self.status.set("DOCX сохранён. Word: щёлкни по оглавлению и нажми F9 для обновления страниц.")
 
     def open_report(self, name):
         path = self.word_export_path if name == "word_path" else getattr(self.result, name)
@@ -1508,6 +1508,15 @@ def verify_packaged_app(directory):
         from docx import Document
         from docx.oxml.ns import qn
 
+        from unittest.mock import patch
+        from sections.word_report import write_word_report
+
+        fallback_path = directory / "report-without-layout.docx"
+        with patch("sections.word_report.cache_pages", side_effect=RuntimeError("test renderer failure")):
+            write_word_report(fallback_path, result, app.result_config)
+        fallback = Document(fallback_path)
+        if not fallback.tables:
+            raise RuntimeError("The report was lost when pagination failed.")
         word_report = Document(word_path)
         titles = {paragraph.text.strip() for paragraph in word_report.paragraphs}
         first_title = next(paragraph.text.strip() for paragraph in word_report.paragraphs if paragraph.text.strip())

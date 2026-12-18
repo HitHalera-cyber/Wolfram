@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -48,14 +49,21 @@ try {
 """
 
 
-def _word_pages(path):
+def _word_pages(path, timeout):
     if sys.platform != "win32":
+        return {}
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, r"Word.Application\CLSID"):
+            pass
+    except OSError:
         return {}
     powershell = Path(os.environ.get("SystemRoot", r"C:\Windows"))
     powershell /= "System32/WindowsPowerShell/v1.0/powershell.exe"
     output = subprocess.check_output(
         [powershell, "-NoProfile", "-NonInteractive", "-Command", WORD_LAYOUT],
-        env={**os.environ, "QCOLD_WORD_PATH": str(path)}, text=True, timeout=45, stderr=subprocess.PIPE,
+        env={**os.environ, "QCOLD_WORD_PATH": str(path)}, text=True, timeout=timeout, stderr=subprocess.PIPE,
         creationflags=subprocess.CREATE_NO_WINDOW,
     )
     return dict(re.findall(r"^((?:_Toc|QcRow|QcHead)\d+)\s+([1-9]\d*)\s*$", output, re.MULTILINE))
@@ -85,7 +93,29 @@ def _windows_short_path(path):
     return path
 
 
-def _libreoffice_pages(path, work):
+def _start_writer(command, **kwargs):
+    if sys.platform != "win32" or not getattr(sys, "frozen", False):
+        return subprocess.Popen(command, **kwargs)
+
+    # PyInstaller registers its DLL directory with Windows. A separate office
+    # installation needs to resolve its own libraries when its process starts.
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    setter = kernel.SetDllDirectoryW
+    setter.argtypes = (wintypes.LPCWSTR,)
+    setter.restype = wintypes.BOOL
+    original = str(sys._MEIPASS)
+    if not setter(None):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        return subprocess.Popen(command, **kwargs)
+    finally:
+        setter(original)
+
+
+def _libreoffice_pages(path, work, timeout):
     soffice = bundled_writer() or shutil.which("soffice") or shutil.which("libreoffice")
     pdfinfo = shutil.which("pdfinfo")
     if not soffice and sys.platform == "win32":
@@ -100,14 +130,30 @@ def _libreoffice_pages(path, work):
     render_dir = _windows_short_path(work)
     if Path(soffice).is_absolute():
         soffice = _windows_short_path(Path(soffice))
-    subprocess.run(
-        [soffice, f"-env:UserInstallation={(render_dir / 'profile').as_uri()}", "--headless",
-         "--norestore", "--nodefault", "--nofirststartwizard",
-         "--convert-to", export, "--outdir", str(render_dir), path.name],
-        cwd=render_dir, env={**os.environ, "TEMP": str(render_dir), "TMP": str(render_dir)},
-        check=True, timeout=150, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    command = [soffice, f"-env:UserInstallation={(render_dir / 'profile').as_uri()}", "--headless",
+               "--norestore", "--nodefault", "--nofirststartwizard",
+               "--convert-to", export, "--outdir", str(render_dir), path.name]
+    with _start_writer(
+        command, cwd=render_dir, env={**os.environ, "TEMP": str(render_dir), "TMP": str(render_dir)},
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
-    )
+    ) as process:
+        try:
+            code = process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            if sys.platform == "win32":
+                taskkill = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/taskkill.exe"
+                try:
+                    subprocess.run([taskkill, "/PID", str(process.pid), "/T", "/F"], timeout=5,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   creationflags=subprocess.CREATE_NO_WINDOW)
+                except (OSError, subprocess.SubprocessError):
+                    pass
+            if process.poll() is None:
+                process.kill()
+            raise
+        if code:
+            raise subprocess.CalledProcessError(code, command)
     if not pdf.is_file():
         raise FileNotFoundError("LibreOffice did not create the pagination PDF.")
     with ZipFile(path) as report:
@@ -137,11 +183,14 @@ def cache_pages(path, *, required=False):
     path = Path(path).resolve()
     if has_page_numbers(path):
         return True
+    deadline = time.monotonic() + (240 if required else 55)
     with TemporaryDirectory(prefix="qcold-word-", ignore_cleanup_errors=sys.platform == "win32") as directory:
         work = Path(directory)
         candidate = work / "report.docx"
         swap = work / "next.docx"
         shutil.copyfile(path, candidate)
+        engines = [("Word", _word_pages, 20),
+                   ("LibreOffice", lambda source, timeout: _libreoffice_pages(source, work, timeout), 35)]
         for attempt in range(5):
             with ZipFile(candidate) as original:
                 document = etree.fromstring(original.read(DOCUMENT_XML))
@@ -156,11 +205,12 @@ def cache_pages(path, *, required=False):
             heading_pages = {}
             missing = targets
             failures = []
-            layouts = (("LibreOffice", lambda source: _libreoffice_pages(source, work)),
-                       ("Word", _word_pages))
-            for engine, layout in layouts:
+            for index, (engine, layout, limit) in enumerate(engines):
+                timeout = min(limit, deadline - time.monotonic())
+                if timeout <= 0:
+                    break
                 try:
-                    pages = layout(candidate)
+                    pages = layout(candidate, timeout)
                 except subprocess.TimeoutExpired as error:
                     failures.append(f"{engine} не завершил разметку за {error.timeout:g} с")
                     continue
@@ -171,6 +221,7 @@ def cache_pages(path, *, required=False):
                     missing = targets - pages.keys()
                 if fields and fields.keys() <= pages.keys():
                     if targets <= pages.keys():
+                        engines.insert(0, engines.pop(index))
                         break
                     heading_pages = pages
             else:
