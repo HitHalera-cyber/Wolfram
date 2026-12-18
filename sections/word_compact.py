@@ -85,11 +85,11 @@ def compact_report(doc):
         ('Параметр','Значение'),
         ('№ сеч.','Число рёбер','Шаг, мм','Номин. шаг, мм','Площадь, м²','dг, мм','D₀,₅h, м','kₙ'),
         ('№ сеч.','x, м','λ','β','S','Tст/T₀','qконв, МВт/м²','qл, МВт/м²','qΣ, МВт/м²'),
-        ('№ сеч.','Tохл, К','Δcₚ, %','cₚ, Дж/(кг·К)','λ, Вт/(м·К)','μ, мкПа·с'),
+        ('№ сеч.','Tохл, К','Δcₚ, 10⁻⁴ %','cₚ, Дж/(кг·К)','λ, Вт/(м·К)','μ, мкПа·с'),
         ('№ сеч.','Kохл','u, м/с','α, кВт/(м²·К)','E','ηр'),
         ('№ сеч.','x, м','Tст,г, К','Tг, К'),
         ('№ сеч.','x, м','S','qконв, МВт/м²','qΣ, МВт/м²','Tохл, К','Tст,г, К','Tст,охл, К'),
-        ('№ сеч.','Re','Δ/dг','Reгр','ζ','l, м','Δp, МПа')]
+        ('№ сеч.','Re','10³ Δ/dг','Reгр','ζ','l, мм','Δp, кПа')]
     def tbl(i,caption):
         para(caption,'a5',keep=True)
         node=tables[i]
@@ -115,11 +115,12 @@ def compact_report(doc):
             cell.text=label
         for ri,row in enumerate(table.rows):
             if ri:
-                for column in {4:(6,7,8),8:(3,4)}.get(i,()):
+                for column, exponent in {4:{6:-6,7:-6,8:-6},5:{2:4},8:{3:-6,4:-6},
+                                         9:{1:0,2:3,3:0,5:3,6:3}}.get(i,{}).items():
                     cell=row.cells[column]
                     value=cell.text.strip()
                     if value and value!='—':
-                        mw=format(Decimal(value.replace(',','.')).scaleb(-6).normalize(),'f')
+                        mw=format(Decimal(value.replace(',','.')).scaleb(exponent).normalize(),'f')
                         cell.text=mw.replace('.',',')
             pr=row._tr.get_or_add_trPr()
             header=pr.find(W+'tblHeader')
@@ -142,6 +143,36 @@ def compact_report(doc):
                     if ri==0:
                         p.paragraph_format.keep_with_next=True
                         for run in p.runs:run.bold=True
+        if i not in (0,2):
+            scores=[]
+            for column in range(len(headers[i])):
+                values=[row.cells[column].text.strip() for row in table.rows[1:]]
+                width=max((sum(7 if char.isdigit() else 4 for char in val) for val in values), default=0)
+                scores.append(max(28, width+8))
+            available=Cm(16.5).twips
+            widths=[round(available*score/sum(scores)) for score in scores]
+            widths[-1]+=available-sum(widths)
+            for column,width in zip(node.find(W+'tblGrid'),widths):
+                column.set(W+'w',str(width))
+            for row in node.findall(W+'tr'):
+                for cell,width in zip(row.findall(W+'tc'),widths):
+                    cell.find(W+'tcPr/'+W+'tcW').set(W+'w',str(width))
+            table.autofit=False
+            props=node.find(W+'tblPr')
+            table_width=props.find(W+'tblW')
+            table_width.set(W+'type','dxa')
+            table_width.set(W+'w',str(available))
+            margins=props.find(W+'tblCellMar')
+            if margins is None:
+                margins=OxmlElement('w:tblCellMar')
+                props.append(margins)
+            for side in ('left','right'):
+                item=margins.find(W+side)
+                if item is None:
+                    item=OxmlElement('w:'+side)
+                    margins.append(item)
+                item.set(W+'w','45')
+                item.set(W+'type','dxa')
     para('ВВЕДЕНИЕ','a',new=True,keep=True)
     para('Цель расчёта — определить тепловое состояние стенки камеры и оценить потери давления в тракте регенеративного охлаждения. Исходные данные, результаты по характерным сечениям и расчётные графики приведены в соответствующих разделах.')
     if n: para(n)

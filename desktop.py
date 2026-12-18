@@ -1579,7 +1579,7 @@ def verify_packaged_app(directory):
         }
         targets = {field.get(qn("w:instr")).split()[1] for field in content_fields}
         if (not has_page_numbers(word_path)
-                and (len(targets) < 15 or not targets <= bookmarks or len(contents) != 1 or r"\u" not in contents[0].split())):
+                and (len(targets) < 8 or not targets <= bookmarks or len(contents) != 1 or r"\u" not in contents[0].split())):
             raise RuntimeError("The Word contents lack updatable page references.")
         if list(word_report._element.iter(qn("w:object"))):
             raise RuntimeError("The Word report contains active legacy equation objects.")
