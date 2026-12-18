@@ -30,6 +30,7 @@ DUAL_FEED_FLAG = "cooling.inlet.dual_feed"
 SECOND_FEED_FIELDS = ("chamber_flow_share", "second_temperature_k", "second_pressure_pa")
 COOLANT_LIMIT_FLAG = "cooling.limits.use_coolant_limit"
 COOLANT_LIMIT_FIELD = "cooling.limits.coolant_max_k"
+MANUAL_FIELDS = ("operating.mixture_ratio", "geometry.cylindrical_length_m")
 NEAR_WALL_PATH = "cooling.near_wall_layer"
 WALL_CP_FLAG = f"{NEAR_WALL_PATH}.equilibrium_wall_cp"
 WALL_CP_FIELD = f"{NEAR_WALL_PATH}.cp_at_wall_j_kg_k"
@@ -589,6 +590,7 @@ class DesktopApp:
     def populate(self):
         self.title.set(self.source_path.name)
         self.fields.clear()
+        self.manual_fields = {}
         self.busy_buttons[:] = [self.geometry_button]
         for value in self.core_values.values():
             value.set("—")
@@ -651,6 +653,13 @@ class DesktopApp:
                         widget = ttk.Entry(group, textvariable=variable, width=8 if one_column else 16)
                     widget.grid(row=row, column=1, sticky="ew", pady=4)
                     self.fields[key] = (field, variable, initial, widget, page, label)
+                    if key in MANUAL_FIELDS:
+                        enabled = tk.BooleanVar(value=value is not None)
+                        toggle = ttk.Checkbutton(group, variable=enabled, style="Form.TCheckbutton")
+                        toggle.grid(row=row, column=2, padx=(6, 0))
+                        self.manual_fields[key] = enabled, toggle
+                        enabled.trace_add("write", self.refresh_manual_fields)
+                        enabled.trace_add("write", self.invalidate_geometry)
                     if path in ("operating", "geometry", "mesh", "cooling", "cooling.inlet"):
                         variable.trace_add("write", self.invalidate_geometry)
                     if path == "cooling" and field.key == "passage_type":
@@ -672,6 +681,11 @@ class DesktopApp:
                     self.build_near_wall_controls(group, len(fields))
                     self.fields[WALL_CP_FLAG][1].trace_add("write", self.refresh_wall_cp)
                     self.refresh_wall_cp()
+                if path == "cooling.flow":
+                    button = ttk.Button(group, text="Задать постоянные свойства…",
+                                        command=self.edit_coolant_properties)
+                    button.grid(row=len(fields), columnspan=2, sticky="w", pady=(8, 0))
+                    self.busy_buttons.append(button)
                 if path == "cooling.inlet":
                     self.fields[DUAL_FEED_FLAG][1].trace_add("write", self.refresh_dual_feed)
                     self.refresh_dual_feed()
@@ -681,6 +695,7 @@ class DesktopApp:
             if groups[0][1] == "operating":
                 self.build_core_readout(columns[1])
         self.refresh_passage()
+        self.refresh_manual_fields()
 
     def build_near_wall_controls(self, group, row):
         ttk.Label(group, text="Компонент в избытке", style="Form.TLabel").grid(
@@ -746,6 +761,56 @@ class DesktopApp:
     def component_choices(self, field_key):
         custom = self.document["operating"].get("custom_components", {})
         return sorted(set(self.propellants.get(field_key, ())) | set(custom), key=str.casefold)
+
+    def edit_coolant_properties(self):
+        from sections.coolant_flow import COOLANT_NAMES
+
+        component, selection, *_ = self.fields["cooling.flow.component"]
+        role = component.parse(selection.get())
+        name = self.fields[f"operating.{role}"][1].get().strip()
+        flow = table_at(self.document, "cooling.flow")
+        catalog = {key.casefold(): values for key, values in flow.get("properties", {}).items()}
+        canonical = COOLANT_NAMES.get(name.casefold(), name)
+        current = catalog.get(name.casefold(), catalog.get(canonical.casefold(), {}))
+        fields = (
+            Field("density_kg_m3", "Плотность, кг/м³"),
+            Field("viscosity_pa_s", "Динамическая вязкость, Па·с"),
+            Field("specific_heat_j_kg_k", "Удельная теплоёмкость, Дж/(кг·К)"),
+            Field("conductivity_w_m_k", "Теплопроводность, Вт/(м·К)"),
+        )
+        dialog = tk.Toplevel(self.root)
+        dialog.title(f"Постоянные свойства · {name}")
+        dialog.transient(self.root)
+        dialog.grab_set()
+        form = ttk.Frame(dialog, padding=16)
+        form.pack(fill="both", expand=True)
+        inputs = {}
+        for row, field in enumerate(fields):
+            ttk.Label(form, text=field.label).grid(row=row, column=0, sticky="w", padx=(0, 12), pady=4)
+            value = tk.StringVar(value=str(current.get(field.key, "")))
+            ttk.Entry(form, textvariable=value, width=22).grid(row=row, column=1, pady=4)
+            inputs[field.key] = value
+
+        def apply(event=None):
+            try:
+                properties = {}
+                for field in fields:
+                    value = field.parse(inputs[field.key].get())
+                    if value <= 0:
+                        raise ValueError(f"Поле «{field.label}» должно быть больше нуля.")
+                    properties[field.key] = value
+            except ValueError as error:
+                messagebox.showerror("Проверь свойства охладителя", str(error), parent=dialog)
+                return
+            flow.setdefault("properties", {})[name] = properties
+            self.fields["cooling.flow.properties_source"][1].set("Постоянные значения")
+            dialog.destroy()
+
+        ttk.Button(form, text="Применить", command=apply).grid(
+            row=len(fields), column=1, sticky="e", pady=(12, 0),
+        )
+        dialog.bind("<Return>", apply)
+        dialog.bind("<Escape>", lambda event: dialog.destroy())
 
     def edit_component(self, role):
         key = f"operating.{role}"
@@ -834,7 +899,20 @@ class DesktopApp:
         directive = source_field is not None and source_field[1].get()
         title = "Параметры ядра · из варианта" if directive else "Параметры ядра · RocketCEA"
         self.core_readout.configure(text=title)
-        self.fields["operating.mixture_ratio"][3].configure(state="disabled" if directive else "normal")
+        self.refresh_manual_fields()
+
+    def refresh_manual_fields(self, *_):
+        source_field = self.fields.get("operating.use_directive_core")
+        directive = source_field is not None and source_field[1].get()
+        for key, (enabled, toggle) in self.manual_fields.items():
+            available = key != "operating.mixture_ratio" or not directive
+            toggle.configure(state="normal" if available else "disabled")
+            self.fields[key][3].configure(state="normal" if available and enabled.get() else "disabled")
+        length = self.manual_fields.get("geometry.cylindrical_length_m")
+        if length is not None:
+            self.fields["geometry.characteristic_length_m"][3].configure(
+                state="disabled" if length[0].get() else "normal"
+            )
 
     def reset_geometry_plot(self):
         if self.passage_canvas is not None:
@@ -935,9 +1013,17 @@ class DesktopApp:
                 continue
             if key == WALL_CP_FIELD and self.fields[WALL_CP_FLAG][1].get():
                 continue
+            path, _, name = key.rpartition(".")
+            if key in self.manual_fields:
+                if not self.manual_fields[key][0].get():
+                    table_at(document, path).pop(name, None)
+                    continue
+                if widget.instate(("disabled",)):
+                    continue
+                if not text.strip():
+                    raise ValueError(f"{key} — Заполни поле «{field.label}».")
             if text == initial or not widget.winfo_manager():
                 continue
-            path, _, name = key.rpartition(".")
             try:
                 value = field.parse(text)
             except ValueError as error:
@@ -952,6 +1038,10 @@ class DesktopApp:
         return document
 
     def has_unsaved_changes(self):
+        for key, (enabled, _) in self.manual_fields.items():
+            path, _, name = key.rpartition(".")
+            if enabled.get() != (name in table_at(self.document, path)):
+                return True
         return tomlkit.dumps(self.document) != self.saved_text or any(
             variable.get() != initial and widget.winfo_manager()
             for _, variable, initial, widget, _, _ in self.fields.values()
@@ -1276,6 +1366,27 @@ def verify_packaged_app(directory):
         source = directory / "variant.toml"
         save_variant(load_variant(DEFAULT_CONFIG), source)
         app = DesktopApp(root, source)
+        directive = app.fields.get("operating.use_directive_core")
+        initial_directive = directive is not None and directive[1].get()
+        for key, text, expected in (("geometry.cylindrical_length_m", "0,28", 0.28),
+                                    ("operating.mixture_ratio", "2,86", 2.86)):
+            enabled, toggle = app.manual_fields[key]
+            if key == "operating.mixture_ratio" and initial_directive:
+                directive[3].invoke()
+            _, variable, initial, entry, *_ = app.fields[key]
+            path, _, name = key.rpartition(".")
+            if not entry.instate(("disabled",)):
+                raise RuntimeError(f"{key} must start disabled.")
+            toggle.invoke()
+            variable.set(text)
+            if entry.instate(("disabled",)) or table_at(app.draft(), path)[name] != expected:
+                raise RuntimeError(f"{key} did not accept its manual value.")
+            toggle.invoke()
+            if enabled.get() or name in table_at(app.draft(), path):
+                raise RuntimeError(f"{key} was retained after disabling it.")
+            variable.set(initial)
+        if initial_directive:
+            directive[3].invoke()
         # Presentation smoke checks; the hidden window must not animate.
         if len(app.dock_buttons) != len(app.notebook.tabs()) or len(app.dock_buttons) != 6:
             raise RuntimeError("Horizon dock does not expose all pages.")

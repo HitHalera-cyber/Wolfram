@@ -59,7 +59,8 @@ def appendix_properties(name, temperature_k, pressure_pa):
         if len(table.grid) == 2:
             ranges.append(f"p={table.grid[1][0] / 1e6:g}–{table.grid[1][-1] / 1e6:g} МПа")
         raise ValueError(f"{name}: T={temperature_k:.2f} К, p={pressure_pa / 1e6:.3f} МПа "
-                         f"вне диапазона приложения А ({', '.join(ranges)}).") from error
+                         f"вне диапазона приложения А ({', '.join(ranges)}). "
+                         "Для этих условий нужны проверенные свойства охладителя из другого источника.") from error
     return dict(zip(PROPERTY_KEYS, map(float, values)))
 
 

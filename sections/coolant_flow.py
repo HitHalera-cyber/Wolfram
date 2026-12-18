@@ -84,7 +84,8 @@ def select_coolant(config, operating, total_flow, mixture_ratio):
             properties = properties_by_name.get(coolant.casefold())
         if not isinstance(properties, dict) or any(key not in properties for key in PROPERTY_KEYS):
             raise ValueError(f'В cooling.flow.properties."{name}" задай плотность, вязкость, '
-                             "удельную теплоёмкость и теплопроводность охладителя.")
+                             "удельную теплоёмкость и теплопроводность охладителя. "
+                             "В программе открой «Охлаждение → Задать постоянные свойства…».")
 
     component_flow = total_flow / (1 + mixture_ratio)
     if component == "oxidizer":
