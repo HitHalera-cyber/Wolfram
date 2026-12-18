@@ -97,7 +97,7 @@ def _libreoffice_pages(path, work):
     from pypdf import PdfReader
 
     reader = PdfReader(pdf)
-    return {name.replace("5FToc", "_Toc"): str(reader.get_destination_page_number(destination) + 1 + offset)
+    return {name.removeprefix("/").replace("5FToc", "_Toc"): str(reader.get_destination_page_number(destination) + 1 + offset)
             for name, destination in reader.named_destinations.items()}
 
 
@@ -130,12 +130,17 @@ def cache_pages(path, *, required=False):
                     if node.get(W + "name", "").startswith("QcRow")}
             targets = fields.keys() | rows
             heading_pages = {}
+            missing = targets
+            failures = []
             layouts = (lambda source: _libreoffice_pages(source, work), _word_pages)
             for layout in layouts:
                 try:
                     pages = layout(candidate)
-                except (OSError, subprocess.SubprocessError):
+                except (OSError, subprocess.SubprocessError) as error:
+                    failures.append(str(error))
                     continue
+                if len(targets - pages.keys()) < len(missing):
+                    missing = targets - pages.keys()
                 if fields and fields.keys() <= pages.keys():
                     if targets <= pages.keys():
                         break
@@ -144,7 +149,9 @@ def cache_pages(path, *, required=False):
                 pages = heading_pages
                 if not pages or required:
                     if required:
-                        raise RuntimeError("Could not resolve all report headings and table rows.")
+                        details = ", ".join(sorted(missing)[:8])
+                        raise RuntimeError(f"Не удалось определить страницы отчёта. Закладок без страниц: "
+                                           f"{len(missing)} ({details}). {' '.join(failures)}")
                     return False
             if split_tables(document.find(W + "body"), pages):
                 if attempt == 4:
