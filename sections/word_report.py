@@ -26,7 +26,7 @@ from .word_contents import DOCUMENT_XML, STYLES_XML, W, format_contents_styles, 
 
 
 from .word_gost import format_page_layout
-from .word_layout import fit_numeric_cells, format_equations, mark_table_rows
+from .word_layout import fit_numeric_cells, format_equations, mark_table_rows, split_coolant_columns
 from .word_pagination import bundled_writer, cache_pages
 
 TEMPLATE = Path(__file__).with_name("word_template.docx")
@@ -644,10 +644,12 @@ def write_word_report(path, result, config):
                     break
                 body.remove(element)
             rebuild_contents(body)
-            _fit_coolant_table(body, tables[5])
             _format_body(body)
             _format_table_rows(tables)
-            fit_numeric_cells(tables)
+            coolant_continuation = split_coolant_columns(tables[5])
+            for part in (tables[5], coolant_continuation):
+                _fit_coolant_table(body, part)
+            fit_numeric_cells([*tables, coolant_continuation])
             format_equations(body)
             for field in body.iter(W + "fldChar"):
                 field.attrib.pop(W + "dirty", None)

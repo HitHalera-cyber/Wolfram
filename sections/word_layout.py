@@ -33,6 +33,31 @@ def set_report_font(run):
             tail.addprevious(size)
 
 
+def split_coolant_columns(table):
+    """Repeat the section number when the coolant metrics span two table parts."""
+    continuation = deepcopy(table)
+    for part, indices in ((table, set(range(6))), (continuation, {0, *range(6, 11)})):
+        grid = part.find(W + "tblGrid")
+        for index, column in enumerate(list(grid)):
+            if index not in indices:
+                grid.remove(column)
+        for row in part.findall(W + "tr"):
+            for index, cell in enumerate(row.findall(W + "tc")):
+                if index not in indices:
+                    row.remove(cell)
+    caption = etree.Element(W + "p")
+    props = etree.SubElement(caption, W + "pPr")
+    etree.SubElement(props, W + "keepNext")
+    etree.SubElement(props, W + "ind", {W + "firstLine": "0"})
+    etree.SubElement(props, W + "jc", {W + "val": "left"})
+    run = etree.SubElement(caption, W + "r")
+    etree.SubElement(run, W + "t").text = "Продолжение таблицы 6"
+    set_report_font(run)
+    table.addnext(caption)
+    caption.addnext(continuation)
+    return continuation
+
+
 def fit_numeric_cells(tables):
     numeric = re.compile(r"[+−-]?(?:\d+(?:[,.]\d*)?|[,.]\d+)(?:[eE][+−-]?\d+)?")
     for table in tables:
