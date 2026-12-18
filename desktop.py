@@ -1550,9 +1550,10 @@ def verify_packaged_app(directory):
         report_tables = [parts[0] for parts in groups]
 
         def data_rows(index):
-            return [row for part in groups[index] for row in part.rows[2:]]
+            return [row for part in groups[index] for row in part.rows
+                    if row._tr.find(f"{qn('w:trPr')}/{qn('w:tblHeader')}") is None]
 
-        if len(groups) != 9 or len(data_rows(1)) < 12:
+        if len(groups) != 9 or len(data_rows(2)) < 12:
             raise RuntimeError("The original Word tables or shortened section list were lost.")
         if bundled_writer() is not None:
             if not has_page_numbers(word_path) or not any(len(parts) > 1 for parts in groups):
@@ -1563,7 +1564,7 @@ def verify_packaged_app(directory):
                               if paragraph.text.strip() == "ЗАКЛЮЧЕНИЕ")
             if not conclusion.paragraph_format.page_break_before:
                 raise RuntimeError("The conclusion does not begin on a new page.")
-        input_rows = [row for part in groups[2] for row in part.rows
+        input_rows = [row for part in groups[1] for row in part.rows
                       if row._tr.find(f"{qn('w:trPr')}/{qn('w:tblHeader')}") is None]
         if len(input_rows) < 2 or input_rows[-2].cells[-1].text != "4":
             raise RuntimeError("The Word report omitted the outer wall thickness.")
@@ -1603,7 +1604,7 @@ def verify_packaged_app(directory):
             not text.startswith(f"Рисунок {number} — ") for number, text in enumerate(figure_captions, 1)
         ):
             raise RuntimeError("The Word report omitted a numbered figure caption.")
-        section_numbers = {int(row.cells[0].text) for row in data_rows(1)}
+        section_numbers = {int(row.cells[0].text) for row in data_rows(2)}
         throat = min(result.rows, key=lambda row: row["D_m"])
         if not (result.rows[0]["near_wall_layer_T_K"] == app.geometry_config["cooling"]["near_wall_layer"]["temperature_k"]
                 and throat["near_wall_layer_T_K"] == throat["T_K"]

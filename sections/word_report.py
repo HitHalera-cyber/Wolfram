@@ -8,6 +8,7 @@ import re
 from tempfile import NamedTemporaryFile
 from zipfile import ZipFile, ZIP_DEFLATED
 
+from docx import Document
 from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement, parse_xml
@@ -29,6 +30,7 @@ from .word_contents import DOCUMENT_XML, STYLES_XML, W, format_contents_styles, 
 from .word_gost import format_page_layout
 from .word_layout import fit_numeric_cells, format_equations, mark_table_rows, split_coolant_columns
 from .word_pagination import cache_pages
+from .word_compact import compact_report
 
 TEMPLATE = Path(__file__).with_name("word_template.docx")
 SECTION_COUNT = 12
@@ -672,6 +674,9 @@ def write_word_report(path, result, config):
             for name in template.namelist():
                 if not name.startswith("word/embeddings/"):
                     report.writestr(name, replacements[name] if name in replacements else template.read(name))
+        compact = Document(temporary)
+        compact_report(compact)
+        compact.save(temporary)
         format_page_layout(temporary)
         temporary.replace(path)
     finally:
