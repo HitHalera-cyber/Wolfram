@@ -1554,7 +1554,9 @@ def verify_packaged_app(directory):
                               if paragraph.text.strip() == "ЗАКЛЮЧЕНИЕ")
             if not conclusion.paragraph_format.page_break_before:
                 raise RuntimeError("The conclusion does not begin on a new page.")
-        if report_tables[2].rows[-2].cells[-1].text != "4":
+        input_rows = [row for part in groups[2] for row in part.rows
+                      if row._tr.find(f"{qn('w:trPr')}/{qn('w:tblHeader')}") is None]
+        if len(input_rows) < 2 or input_rows[-2].cells[-1].text != "4":
             raise RuntimeError("The Word report omitted the outer wall thickness.")
         content_fields = [
             field for field in word_report._element.iter(qn("w:fldSimple"))
