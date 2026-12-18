@@ -22,6 +22,7 @@ def format_contents_styles(styles):
         layout.left_indent = indent
         layout.first_line_indent = Pt(0)
         layout.space_after = Pt(0)
+        layout.line_spacing = 1.5
 
 
 def _field_char(paragraph, kind, *, dirty=False):
@@ -58,7 +59,7 @@ def rebuild_contents(body):
     margins = section.find(W + "pgMar")
     width = int(section.find(W + "pgSz").get(W + "w"))
     page_width = width - int(margins.get(W + "left")) - int(margins.get(W + "right"))
-    bookmark_id = 1 + max(int(mark.get(W + "id")) for mark in body.iter(W + "bookmarkStart"))
+    bookmark_id = 1 + max((int(mark.get(W + "id")) for mark in body.iter(W + "bookmarkStart")), default=0)
     chapter = subsection = 0
     entries = []
     for heading in paragraphs:

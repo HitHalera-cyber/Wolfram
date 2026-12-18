@@ -25,6 +25,9 @@ from .passage_plot import build_passage_figure
 from .word_contents import DOCUMENT_XML, STYLES_XML, W, format_contents_styles, rebuild_contents
 
 
+from .word_gost import add_front_matter, format_page_layout
+from .word_pagination import cache_pages
+
 TEMPLATE = Path(__file__).with_name("word_template.docx")
 SECTION_COUNT = 20
 SLOT = re.compile(r"\{\{([a-z_0-9]+)\}\}")
@@ -370,7 +373,7 @@ def _add_equation_results(body, row, paths):
 
 
 def _format_body(body):
-    figure_number = 0
+    figure_number = table_number = 0
     for element in list(body.findall(W + "p")):
         paragraph = Paragraph(element, None)
         texts = list(element.iter(W + "t"))
@@ -380,6 +383,7 @@ def _format_body(body):
             properties is not None and properties.find(W + "pStyle") is not None
         ) else None
         is_caption = style == "a5" and text.startswith("Рисунок ")
+        is_table_caption = style == "a5" and text.startswith("Таблица ")
         is_figure = element.find(".//" + W + "drawing") is not None
         is_equation = element.find(".//" + W + "object") is not None
         if not (text or is_figure or is_equation or style) and all(
@@ -393,8 +397,27 @@ def _format_body(body):
         layout.line_spacing = 1.5
         layout.space_before = Pt(0)
         layout.space_after = Pt(0)
-        if style == "a" and text == "Введение":
+        if style in {"a", "1", "a9"}:
             layout.page_break_before = True
+        if style in {"a", "a9"}:
+            paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            layout.first_line_indent = Pt(0)
+            layout.keep_with_next = True
+        elif style in {"1", "2"}:
+            paragraph.alignment = WD_ALIGN_PARAGRAPH.LEFT
+            layout.left_indent = Pt(0)
+            layout.first_line_indent = Cm(1.25)
+            layout.keep_with_next = True
+        if is_table_caption:
+            table_number += 1
+            paragraph.alignment = WD_ALIGN_PARAGRAPH.LEFT
+            layout.first_line_indent = Pt(0)
+            field = element.find(W + "fldSimple")
+            if field is not None:
+                field.find(".//" + W + "t").text = str(table_number)
+            for node in texts:
+                if node.text and node.text.startswith(" – "):
+                    node.text = node.text.replace(" – ", " — ", 1)
         if is_figure or is_caption:
             paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
             layout.left_indent = layout.right_indent = layout.first_line_indent = Pt(0)
@@ -574,9 +597,36 @@ def write_word_report(path, result, config):
                 )
             for paragraph in unused_notes:
                 body.remove(paragraph)
+            draft_labels = {
+                "Содержание": "СОДЕРЖАНИЕ",
+                "Введение": "ВВЕДЕНИЕ",
+                "Основные условные обозначения": "ОБОЗНАЧЕНИЯ И СОКРАЩЕНИЯ",
+                "Выводы": "ЗАКЛЮЧЕНИЕ",
+                "Список использованных источников": "СПИСОК ИСПОЛЬЗОВАННЫХ ИСТОЧНИКОВ",
+            }
+            for element in body.findall(W + "p"):
+                texts = list(element.iter(W + "t"))
+                text = "".join(node.text or "" for node in texts).strip()
+                replacement = draft_labels.get(text)
+                if text.startswith("Данное домашнее задание"):
+                    replacement = ("В работе применён расчётный подход с эмпирическими зависимостями. "
+                                   "Результаты относятся к заданному варианту и принятым допущениям.")
+                elif text.startswith("В результате выполнения домашнего задания"):
+                    replacement = text.replace(
+                        "В результате выполнения домашнего задания была спроектирована",
+                        "В работе рассчитана", 1,
+                    )
+                elif text.startswith("Дополнительно к системе наружного проточного охлаждения"):
+                    replacement = ("Эффект пристеночного слоя учитывается в расчётной модели."
+                                   if config.get("cooling", {}).get("near_wall_layer") else "")
+                if replacement is not None:
+                    texts[0].text = replacement
+                    for node in texts[1:]:
+                        node.text = ""
             rebuild_contents(body)
             _fit_coolant_table(body, tables[5])
             _format_body(body)
+            add_front_matter(body, result, config)
             _format_table_rows(tables)
             styles = parse_xml(template.read(STYLES_XML))
             format_contents_styles(styles)
@@ -588,6 +638,8 @@ def write_word_report(path, result, config):
             )
             for name in template.namelist():
                 report.writestr(name, replacements[name] if name in replacements else template.read(name))
+        format_page_layout(temporary)
+        cache_pages(temporary)
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)

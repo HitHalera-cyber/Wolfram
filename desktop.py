@@ -1326,7 +1326,12 @@ class DesktopApp:
             self.show_error(error)
             return
         self.report_buttons["word_path"].configure(state="normal")
-        self.status.set(f"Отчёт Word сохранён · {self.word_export_path}")
+        from sections.word_pagination import has_page_numbers
+
+        if has_page_numbers(self.word_export_path):
+            self.status.set(f"Отчёт Word сохранён · {self.word_export_path}")
+        else:
+            self.status.set("Отчёт Word сохранён. Обнови содержание в Word через F9.")
 
     def open_report(self, name):
         path = self.word_export_path if name == "word_path" else getattr(self.result, name)
@@ -1470,6 +1475,14 @@ def verify_packaged_app(directory):
         from docx.oxml.ns import qn
 
         word_report = Document(word_path)
+        titles = {paragraph.text.strip() for paragraph in word_report.paragraphs}
+        if not {"РЕФЕРАТ", "СОДЕРЖАНИЕ", "ВВЕДЕНИЕ", "ЗАКЛЮЧЕНИЕ"} <= titles:
+            raise RuntimeError("The Word report omitted a structural part.")
+        section = word_report.sections[0]
+        if (not section.different_first_page_header_footer
+                or abs(section.left_margin.cm - 3) > 0.01
+                or abs(section.right_margin.cm - 1.5) > 0.01):
+            raise RuntimeError("The Word report page layout does not match the report format.")
         if any("{{" in paragraph.text for paragraph in word_report.paragraphs):
             raise RuntimeError("The Word report contains an unfilled template field.")
         report_tables = word_report.tables
