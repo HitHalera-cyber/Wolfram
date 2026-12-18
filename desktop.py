@@ -1477,10 +1477,10 @@ def verify_packaged_app(directory):
         word_report = Document(word_path)
         titles = {paragraph.text.strip() for paragraph in word_report.paragraphs}
         first_title = next(paragraph.text.strip() for paragraph in word_report.paragraphs if paragraph.text.strip())
-        if first_title != "РЕФЕРАТ" or not {"СОДЕРЖАНИЕ", "ВВЕДЕНИЕ", "ЗАКЛЮЧЕНИЕ"} <= titles:
+        if first_title != "СОДЕРЖАНИЕ" or "РЕФЕРАТ" in titles or not {"ВВЕДЕНИЕ", "ЗАКЛЮЧЕНИЕ"} <= titles:
             raise RuntimeError("The Word report omitted a structural part.")
         section = word_report.sections[0]
-        if (not section.different_first_page_header_footer
+        if (section._sectPr.find(qn("w:pgNumType")).get(qn("w:start")) != "2"
                 or abs(section.left_margin.cm - 3) > 0.01
                 or abs(section.right_margin.cm - 1.5) > 0.01):
             raise RuntimeError("The Word report page layout does not match the report format.")

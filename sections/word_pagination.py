@@ -80,7 +80,11 @@ def _libreoffice_pages(path, work):
     )
     output = subprocess.check_output([pdfinfo, "-dests", str(pdf)],
                                      text=True, timeout=15)
-    return {match[2].replace("5FToc", "_Toc"): match[1] for line in output.splitlines()
+    with ZipFile(path) as report:
+        document = etree.fromstring(report.read(DOCUMENT_XML))
+    numbering = document.find(f".//{W}sectPr/{W}pgNumType")
+    offset = int(numbering.get(W + "start", "1")) - 1 if numbering is not None else 0
+    return {match[2].replace("5FToc", "_Toc"): str(int(match[1]) + offset) for line in output.splitlines()
             if (match := DESTINATION.fullmatch(line))}
 
 
@@ -94,6 +98,8 @@ def _replace_document(path, replacement, document):
 def cache_pages(path, *, required=False):
     """Split tables at measured page breaks and cache the table of contents."""
     path = Path(path).resolve()
+    if has_page_numbers(path):
+        return True
     with TemporaryDirectory(prefix="qcold-word-", dir=path.parent) as directory:
         work = Path(directory)
         candidate = work / path.name
@@ -106,7 +112,7 @@ def cache_pages(path, *, required=False):
             for field in document.iter(W + "fldSimple"):
                 parts = field.get(W + "instr", "").split()
                 if len(parts) == 2 and parts[0] == "PAGEREF":
-                    fields[parts[1]] = field.find(f"{W}r/{W}t")
+                    fields[parts[1]] = field
             rows = {node.get(W + "name") for node in document.iter(W + "bookmarkStart")
                     if node.get(W + "name", "").startswith("QcRow")}
             targets = fields.keys() | rows
@@ -126,7 +132,15 @@ def cache_pages(path, *, required=False):
                 swap.replace(candidate)
                 continue
             for anchor, field in fields.items():
-                field.text = pages[anchor]
+                paragraph = field.getparent()
+                run = field.find(W + "r")
+                run.find(W + "t").text = pages[anchor]
+                paragraph.replace(field, run)
+                # End the TOC field here. The resulting lines display in renderers
+                # that do not evaluate Word fields, while retaining internal links.
+                for child in list(paragraph.findall(W + "r")):
+                    if child.find(W + "fldChar") is not None or child.find(W + "instrText") is not None:
+                        paragraph.remove(child)
             _replace_document(candidate, swap, document)
             swap.replace(path)
             return True
@@ -138,6 +152,10 @@ def cache_pages(path, *, required=False):
 def has_page_numbers(path):
     with ZipFile(path) as report:
         document = etree.fromstring(report.read(DOCUMENT_XML))
-    numbers = [field.findtext(f"{W}r/{W}t", default="") for field in document.iter(W + "fldSimple")
-               if field.get(W + "instr", "").strip().startswith("PAGEREF ")]
-    return bool(numbers) and all(number.isdecimal() and int(number) > 0 for number in numbers)
+    entries = [paragraph for paragraph in document.findall(f"{W}body/{W}p")
+               if paragraph.find(W + "hyperlink") is not None
+               and (style := paragraph.find(f"{W}pPr/{W}pStyle")) is not None
+               and style.get(W + "val") in ("11", "21")]
+    numbers = [paragraph.findall(f"{W}r/{W}t") for paragraph in entries]
+    return bool(numbers) and all(texts and (value := texts[-1].text or "").isdecimal()
+                                 and int(value) > 0 for texts in numbers)

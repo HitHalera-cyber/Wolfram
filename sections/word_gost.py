@@ -5,42 +5,6 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
-from docx.text.paragraph import Paragraph
-
-from .word_contents import W
-
-
-def add_front_matter(body, result, config):
-    table_count = len(body.findall(W + "tbl"))
-    figure_count = sum(
-        "".join(t.text or "" for t in p.iter(W + "t")).startswith("Рисунок ")
-        for p in body.findall(W + "p")
-    )
-    contents = body.find(W + "p")
-
-    def add(text, *, center=False, bold=False):
-        element = OxmlElement("w:p")
-        contents.addprevious(element)
-        paragraph = Paragraph(element, None)
-        layout = paragraph.paragraph_format
-        layout.first_line_indent = Cm(0 if center else 1.25)
-        paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER if center else WD_ALIGN_PARAGRAPH.JUSTIFY
-        paragraph.add_run(text).bold = bold
-        return paragraph
-
-    add("РЕФЕРАТ", bold=True, center=True)
-    add(f"Таблиц — {table_count}, рисунков — {figure_count}.")
-    add("РЕГЕНЕРАТИВНОЕ ОХЛАЖДЕНИЕ, ТЕПЛООБМЕН, ТЕМПЕРАТУРА СТЕНКИ, ПОТЕРИ ДАВЛЕНИЯ, РАСЧЁТНАЯ СЕТКА.")
-    add("Объект исследования — камера с трактом регенеративного охлаждения. "
-        "Цель работы — расчёт теплового состояния стенки и параметров охладителя "
-        "при заданных исходных данных.")
-    source = config.get("cooling", {}).get("flow", {}).get("properties_source", "constant")
-    source_label = {"constant": "постоянные значения", "appendix_a": "таблицы приложения А",
-                    "coolprop": "CoolProp"}.get(source, source)
-    add(f"Численный расчёт выполнен по {len(result.rows)} сечениям. Источник свойств охладителя — {source_label}.")
-    if result.thermal is not None:
-        temperature = f"{result.thermal.outlet_temperature_k:.2f}".replace(".", ",")
-        add(f"Расчётная температура охладителя на выходе — {temperature} К.")
 
 
 def format_page_layout(path):
@@ -59,7 +23,12 @@ def format_page_layout(path):
         section.left_margin, section.right_margin = Cm(3), Cm(1.5)
         section.top_margin = section.bottom_margin = Cm(2)
         section.footer_distance = Cm(1.1)
-        section.different_first_page_header_footer = True
+        section.different_first_page_header_footer = False
+        page_number = section._sectPr.find(qn("w:pgNumType"))
+        if page_number is None:
+            page_number = OxmlElement("w:pgNumType")
+            section._sectPr.insert_element_before(page_number, "w:cols", "w:docGrid")
+        page_number.set(qn("w:start"), "2")
         footer = section.footer.paragraphs[0]
         footer.clear()
         footer.alignment = WD_ALIGN_PARAGRAPH.CENTER

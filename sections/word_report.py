@@ -25,7 +25,7 @@ from .passage_plot import build_passage_figure
 from .word_contents import DOCUMENT_XML, STYLES_XML, W, format_contents_styles, rebuild_contents
 
 
-from .word_gost import add_front_matter, format_page_layout
+from .word_gost import format_page_layout
 from .word_layout import format_equations, mark_table_rows
 from .word_pagination import cache_pages
 
@@ -398,7 +398,7 @@ def _format_body(body):
         layout.line_spacing = 1.5
         layout.space_before = Pt(0)
         layout.space_after = Pt(0)
-        if style in {"a", "1", "a9"}:
+        if style in {"a", "1"}:
             layout.page_break_before = True
         if style in {"a", "a9"}:
             paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -627,7 +627,6 @@ def write_word_report(path, result, config):
             rebuild_contents(body)
             _fit_coolant_table(body, tables[5])
             _format_body(body)
-            add_front_matter(body, result, config)
             _format_table_rows(tables)
             format_equations(body)
             for field in body.iter(W + "fldChar"):

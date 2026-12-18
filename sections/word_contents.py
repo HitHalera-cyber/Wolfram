@@ -43,7 +43,7 @@ def rebuild_contents(body):
 
     contents_title = next(p for p in paragraphs if styles[p] == "a9")
     layout = contents_title.get_or_add_pPr()
-    layout.get_or_add_pageBreakBefore().val = True
+    layout.get_or_add_pageBreakBefore().val = False
     first_heading = next(p for p in paragraphs if styles[p] in HEADING_LEVELS)
     templates = {
         style: next(p.find(W + "pPr") for p in paragraphs if styles[p] == style)
