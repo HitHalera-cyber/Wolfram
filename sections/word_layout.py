@@ -53,7 +53,7 @@ def fit_numeric_cells(tables):
             if available <= 0:
                 continue
             if properties.find(W + "noWrap") is None:
-                properties.insert_element_before(etree.Element(W + "noWrap"), W + "tcMar", W + "vAlign")
+                properties.insert_element_before(etree.Element(W + "noWrap"), "w:tcMar", "w:vAlign")
             run = text_nodes[0].getparent()
             run_props = run.get_or_add_rPr()
             # Times New Roman digits at 14 pt are 7 pt wide. Condense only
@@ -66,9 +66,9 @@ def fit_numeric_cells(tables):
                         run_props.remove(old)
                 spacing = (available - text_width) // max(1, len(value) - 1)
                 run_props.insert_element_before(etree.Element(W + "spacing", {W + "val": str(spacing)}),
-                                                W + "w", W + "sz", W + "szCs")
+                                                "w:w", "w:sz", "w:szCs")
                 fit = etree.Element(W + "fitText", {W + "val": str(available)})
-                run_props.insert_element_before(fit, W + "vertAlign", W + "rtl", W + "lang")
+                run_props.insert_element_before(fit, "w:vertAlign", "w:rtl", "w:lang")
 
 
 def format_equations(body):
