@@ -1610,7 +1610,6 @@ def verify_packaged_app(directory):
         with log.open("a", encoding="utf-8") as stream:
             stream.write(
             f"PASS: {len(result.rows)} sections, CSV, XLSX, DOCX and PNG generated.\n"
-            f"Word pagination cached by installed app: {has_page_numbers(word_path)}.\n"
             f"PASS: dual feed with {len(split_result.cooling_circuits)} independent circuits.\n"
             "PASS: saved TOML reopened and reproduced all calculated sections.\n"
             f"NumPy {numpy_version}, CPU baseline: {', '.join(__cpu_baseline__)}\n",
