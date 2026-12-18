@@ -57,6 +57,8 @@ class Field:
     scale: float = 1.0
 
     def display(self, value):
+        if self.kind is bool:
+            return value
         if self.choices:
             return next((caption for caption, stored in self.choices.items() if stored == value), value)
         if self.scale != 1.0:
@@ -1615,7 +1617,8 @@ def verify_packaged_app(directory):
         app.document = restored
         app.populate()
         reopened = app.draft().unwrap()
-        if reopened != split_config or app.near_wall_excess.get() != "Окислитель":
+        app.saved_text = tomlkit.dumps(restored)
+        if reopened != split_config or app.near_wall_excess.get() != "Окислитель" or app.has_unsaved_changes():
             raise RuntimeError("Reopening a saved calculation changed the form inputs.")
         replay_dir = directory / "replay"
         replay_dir.mkdir(exist_ok=True)

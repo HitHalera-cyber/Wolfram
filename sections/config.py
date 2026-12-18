@@ -133,6 +133,8 @@ def validate_config(config):
         table("cooling.flow.properties", flow, required=False)
 
     layer = table("cooling.near_wall_layer", cooling, required=False)
+    if layer is not None and layer.get("excess_component", "fuel") not in ("fuel", "oxidizer"):
+        raise ValueError('В cooling.near_wall_layer.excess_component выбери "fuel" или "oxidizer".')
     thermal = table("cooling.thermal", cooling, required=False)
     if thermal is not None:
         _fields(thermal, "cooling.thermal", numbers="wall_conductivity_w_m_k", optional_strings="convection_model",
@@ -147,8 +149,6 @@ def validate_config(config):
                     optional_booleans="equilibrium_wall_cp", optional_strings="excess_component",
                     numbers="temperature_k cp_gas_j_kg_k gas_constant_j_kg_k viscosity_pa_s "
                             "prandtl nonisobaric_factor mixture_ratio excess_oxidizer")
-            if layer.get("excess_component", "fuel") not in ("fuel", "oxidizer"):
-                raise ValueError('В cooling.near_wall_layer.excess_component выбери "fuel" или "oxidizer".')
             if not layer.get("equilibrium_wall_cp"):
                 _fields(layer, "cooling.near_wall_layer", numbers="cp_at_wall_j_kg_k")
     limits = table("cooling.limits", cooling, required=False)
