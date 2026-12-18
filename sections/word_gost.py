@@ -1,7 +1,5 @@
 """Layout of a draft research report following GOST 7.32-2017."""
 
-from datetime import date
-
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
@@ -20,29 +18,17 @@ def add_front_matter(body, result, config):
     )
     contents = body.find(W + "p")
 
-    def add(text, *, center=False, bold=False, before=0, new_page=False):
+    def add(text, *, center=False, bold=False):
         element = OxmlElement("w:p")
         contents.addprevious(element)
         paragraph = Paragraph(element, None)
         layout = paragraph.paragraph_format
-        layout.page_break_before = new_page
-        layout.space_before = Pt(before)
         layout.first_line_indent = Cm(0 if center else 1.25)
         paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER if center else WD_ALIGN_PARAGRAPH.JUSTIFY
         paragraph.add_run(text).bold = bold
         return paragraph
 
-    add("[Наименование организации]", center=True)
-    add("УДК [указать]", before=20)
-    add("УТВЕРЖДАЮ", before=24).alignment = WD_ALIGN_PARAGRAPH.RIGHT
-    add("[Должность, подпись, И. О. Фамилия, дата]").alignment = WD_ALIGN_PARAGRAPH.RIGHT
-    add("ОТЧЁТ", bold=True, center=True, before=72)
-    add("О НАУЧНО-ИССЛЕДОВАТЕЛЬСКОЙ РАБОТЕ", bold=True, center=True)
-    add("Расчёт регенеративного охлаждения камеры", bold=True, center=True, before=18)
-    add("[Вид отчёта и шифр НИР]", center=True)
-    add("Руководитель НИР __________________ [И. О. Фамилия]", before=72)
-    add(f"[Город] {date.today().year}", center=True, before=70)
-    add("РЕФЕРАТ", bold=True, center=True, new_page=True)
+    add("РЕФЕРАТ", bold=True, center=True)
     add(f"Таблиц — {table_count}, рисунков — {figure_count}.")
     add("РЕГЕНЕРАТИВНОЕ ОХЛАЖДЕНИЕ, ТЕПЛООБМЕН, ТЕМПЕРАТУРА СТЕНКИ, ПОТЕРИ ДАВЛЕНИЯ, РАСЧЁТНАЯ СЕТКА.")
     add("Объект исследования — камера с трактом регенеративного охлаждения. "

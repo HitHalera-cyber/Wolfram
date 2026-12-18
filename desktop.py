@@ -1476,7 +1476,8 @@ def verify_packaged_app(directory):
 
         word_report = Document(word_path)
         titles = {paragraph.text.strip() for paragraph in word_report.paragraphs}
-        if not {"РЕФЕРАТ", "СОДЕРЖАНИЕ", "ВВЕДЕНИЕ", "ЗАКЛЮЧЕНИЕ"} <= titles:
+        first_title = next(paragraph.text.strip() for paragraph in word_report.paragraphs if paragraph.text.strip())
+        if first_title != "РЕФЕРАТ" or not {"СОДЕРЖАНИЕ", "ВВЕДЕНИЕ", "ЗАКЛЮЧЕНИЕ"} <= titles:
             raise RuntimeError("The Word report omitted a structural part.")
         section = word_report.sections[0]
         if (not section.different_first_page_header_footer
