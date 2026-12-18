@@ -111,15 +111,18 @@ def _fill_section_tables(tables, result, config, selected, throat, paths):
          r["rib_count"] // throat["rib_count"] if "rib_count" in r else None)
         for r in selected
     ])
+    # The report defines beta = lambda * sqrt((k - 1) / (k + 1)).
+    gamma = result.chamber.gamma
+    lambda_scale = ((gamma + 1) / (gamma - 1))**0.5
     _fill_table(tables[4], 2, [
-        (r["i"], r["x_m"], None, r["beta"], r.get("convection_S"),
+        (r["i"], r["x_m"], r["beta"] * lambda_scale, r["beta"], r.get("convection_S"),
          _scale(r.get("wall_gas_side_T_K"), 1 / result.chamber.temperature_k),
          r.get("convective_heat_flux_W_m2"), r.get("radiative_heat_flux_W_m2"),
          r.get("total_heat_flux_W_m2", r.get("convective_heat_flux_W_m2")))
         for r in selected
     ])
     _fill_table(tables[5], 2, [
-        (r["i"], r.get("coolant_T_K"), r.get("coolant_segment_cp_change_percent"),
+        (r["i"], r.get("coolant_T_K"), _scale(r.get("coolant_segment_cp_change_percent"), 1e4),
          r.get("coolant_cp_j_kg_k"), r.get("coolant_conductivity_w_m_k"),
          _scale(r.get("coolant_viscosity_pa_s"), 1e6), r.get("coolant_cooling_capacity"),
          r.get("coolant_speed_m_s"), _scale(r.get("coolant_alpha_W_m2_K"), 1e-3),
@@ -393,7 +396,7 @@ def _format_body(body):
         layout.line_spacing = 1.5
         layout.space_before = Pt(0)
         layout.space_after = Pt(0)
-        if style == "a" and text == "Введение":
+        if style == "a" and text in {"Введение", "Выводы"}:
             layout.page_break_before = True
         if is_figure or is_caption:
             paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -422,6 +425,44 @@ def _format_table_rows(tables):
             properties.insert_element_before(OxmlElement("w:cantSplit"), "w:trHeight", "w:tblHeader", "w:trPrChange")
             if index < header_count:
                 properties.insert_element_before(OxmlElement("w:tblHeader"), "w:trPrChange")
+
+
+def _split_coolant_table(table):
+    continuation = deepcopy(table)
+    headers = (
+        (("№ сеч.", "—"), ("Tохл", "К"), ("Δcₚ", "10⁻⁴ %"), ("cₚ,охл", "Дж/(кг·К)"),
+         ("λохл", "Вт/(м·К)"), ("μохл", "мкПа·с")),
+        (("№ сеч.", "—"), None, ("uохл", "м/с"), ("αохл", "кВт/(м²·К)"),
+         ("E", "—"), ("ηₚ", "—")),
+    )
+    for part, indices, labels in zip((table, continuation), (set(range(6)), {0, *range(6, 11)}),
+                                     headers, strict=True):
+        grid = part.find(W + "tblGrid")
+        for index, column in enumerate(list(grid)):
+            if index not in indices:
+                grid.remove(column)
+        for column, weight in zip(grid, (10, 18, 18, 18, 18, 18), strict=True):
+            column.set(W + "w", str(weight))
+        for row_index, row in enumerate(part.findall(W + "tr")):
+            for index, cell in enumerate(row.findall(W + "tc")):
+                if index not in indices:
+                    row.remove(cell)
+            if row_index < 2:
+                for cell, label in zip(row.findall(W + "tc"), labels, strict=True):
+                    if label is not None:
+                        paragraph = cell.find(W + "p")
+                        for child in list(paragraph):
+                            if child.tag != W + "pPr":
+                                paragraph.remove(child)
+                        Paragraph(paragraph, None).add_run(label[row_index])
+    caption = OxmlElement("w:p")
+    paragraph = Paragraph(caption, None)
+    paragraph.add_run("Продолжение таблицы 6")
+    paragraph.paragraph_format.keep_with_next = True
+    paragraph.paragraph_format.first_line_indent = Pt(0)
+    table.addnext(caption)
+    caption.addnext(continuation)
+    return continuation
 
 
 def _fit_coolant_table(body, table):
@@ -574,10 +615,23 @@ def write_word_report(path, result, config):
                 )
             for paragraph in unused_notes:
                 body.remove(paragraph)
+            index_heading = next(
+                (p for p in body.findall(W + "p")
+                 if "".join(node.text or "" for node in p.iter(W + "t")).strip() == "Индексы"),
+                None,
+            )
+            if index_heading is not None:
+                for paragraph in [index_heading, *index_heading.itersiblings(W + "p")]:
+                    style = paragraph.find(f"{W}pPr/{W}pStyle")
+                    if style is not None and style.get(W + "val") == "1":
+                        break
+                    body.remove(paragraph)
             rebuild_contents(body)
-            _fit_coolant_table(body, tables[5])
             _format_body(body)
             _format_table_rows(tables)
+            continuation = _split_coolant_table(tables[5])
+            for part in (tables[5], continuation):
+                _fit_coolant_table(body, part)
             styles = parse_xml(template.read(STYLES_XML))
             format_contents_styles(styles)
             replacements[STYLES_XML] = etree.tostring(
