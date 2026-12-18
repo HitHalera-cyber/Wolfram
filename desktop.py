@@ -332,7 +332,8 @@ class DesktopApp:
         ttk.Button(self.header, text="Команды", command=self.open_commands).pack(side="right")
         self.file_commands = (
             ("Открыть вариант…", self.open_variant),
-            ("Сохранить как…", self.save_current),
+            ("Сохранить вариант как…", self.save_current),
+            ("Сохранить параметры последнего расчёта…", self.save_result_variant),
             ("Редактор TOML…", self.edit_toml),
         )
         self.file_button = ttk.Menubutton(self.header, textvariable=self.title, width=24)
@@ -716,6 +717,10 @@ class DesktopApp:
             self.status.set(f"CoolProp недоступен для «{name}». Проверь источник свойств.")
 
     def build_near_wall_controls(self, group, row):
+        layer = table_at(self.document, NEAR_WALL_PATH)
+        excess = layer.get("excess_component", "fuel")
+        self.near_wall_excess.set(next(label for label, component in NEAR_WALL_EXCESS.items()
+                                       if component == excess))
         ttk.Label(group, text="Компонент в избытке", style="Form.TLabel").grid(
             row=row, column=0, sticky="w", pady=4,
         )
@@ -1027,30 +1032,29 @@ class DesktopApp:
         document = copy.deepcopy(self.document)
         for key, (field, variable, initial, widget, _, _) in self.fields.items():
             text = variable.get()
-            if key == COOLANT_LIMIT_FIELD and not self.fields[COOLANT_LIMIT_FLAG][1].get():
-                continue
-            if key == WALL_CP_FIELD and self.fields[WALL_CP_FLAG][1].get():
-                continue
             path, _, name = key.rpartition(".")
+            table = table_at(document, path)
             if key in self.manual_fields:
                 if not self.manual_fields[key][0].get():
-                    table_at(document, path).pop(name, None)
+                    table.pop(name, None)
                     continue
-                if widget.instate(("disabled",)):
-                    continue
-                if not text.strip():
+                if not text.strip() and not widget.instate(("disabled",)):
                     raise ValueError(f"{key} — Заполни поле «{field.label}».")
-            if text == initial or not widget.winfo_manager():
+            # Keep original SI precision for existing values. A visible default
+            # that is absent from the source variant belongs in the new snapshot.
+            if text == initial and (name in table or text == ""):
                 continue
             try:
                 value = field.parse(text)
             except ValueError as error:
                 raise ValueError(f"{key} — {error}") from error
-            table = table_at(document, path)
             if value is None:
                 table.pop(name, None)
             else:
                 table[name] = value
+        layer = table_at(document, NEAR_WALL_PATH)
+        if layer is not None:
+            layer["excess_component"] = NEAR_WALL_EXCESS[self.near_wall_excess.get()]
         if validate:
             validate_config(document.unwrap())
         return document
@@ -1060,8 +1064,11 @@ class DesktopApp:
             path, _, name = key.rpartition(".")
             if enabled.get() != (name in table_at(self.document, path)):
                 return True
+        layer = table_at(self.document, NEAR_WALL_PATH)
+        if layer is not None and NEAR_WALL_EXCESS[self.near_wall_excess.get()] != layer.get("excess_component", "fuel"):
+            return True
         return tomlkit.dumps(self.document) != self.saved_text or any(
-            variable.get() != initial and widget.winfo_manager()
+            variable.get() != initial
             for _, variable, initial, widget, _, _ in self.fields.values()
         )
 
@@ -1107,6 +1114,31 @@ class DesktopApp:
         self.saved_text = tomlkit.dumps(document)
         self.populate()
         self.status.set(f"Сохранён вариант {path.name}")
+
+    def save_result_variant(self, path=None):
+        if self.result is None or self.ui_running:
+            self.status.set("Сначала выполни расчёт.")
+            return
+        if path is None:
+            filename = filedialog.asksaveasfilename(
+                parent=self.root, title="Сохранить параметры последнего расчёта",
+                initialdir=self.result.csv_path.parent,
+                initialfile=self.result.csv_path.stem + "_variant.toml",
+                defaultextension=".toml", filetypes=[("Варианты TOML", "*.toml")],
+            )
+            if not filename:
+                return
+            path = Path(filename).resolve()
+        try:
+            if path.suffix.lower() != ".toml":
+                raise ValueError("Для варианта нужен файл с расширением .toml.")
+            document = tomlkit.document()
+            document.update(copy.deepcopy(self.result_config))
+            save_variant(document, path)
+        except (OSError, ValueError) as error:
+            self.show_error(error)
+            return
+        self.status.set(f"Сохранены параметры последнего расчёта · {path.name}")
 
     def edit_toml(self):
         try:
@@ -1557,7 +1589,14 @@ def verify_packaged_app(directory):
         app.fields["cooling.inlet.second_temperature_k"][1].set("290")
         split_output = directory / "dual-feed"
         split_output.mkdir(exist_ok=True)
-        split_result = run_desktop_calculation(app.draft().unwrap(), output_dir=split_output, config_path=source)
+        app.fields[DUAL_FEED_FLAG][3].invoke()
+        dormant = app.draft().unwrap()["cooling"]["inlet"]
+        if dormant["dual_feed"] or dormant.get("second_temperature_k") != 290:
+            raise RuntimeError("The form lost a changed input when it became hidden.")
+        app.fields[DUAL_FEED_FLAG][3].invoke()
+        app.near_wall_excess.set("Окислитель")
+        split_config = app.draft().unwrap()
+        split_result = run_desktop_calculation(split_config, output_dir=split_output, config_path=source)
         if len(split_result.cooling_circuits) != 2 or len(split_result.rows) != len(result.rows) + 1:
             raise RuntimeError("The dual-feed variant did not create two circuits with a shared boundary.")
         first, second = split_result.cooling_circuits
@@ -1565,11 +1604,29 @@ def verify_packaged_app(directory):
                              split_result.coolant.mass_flow_kg_s, rel_tol=1e-12)
                 and second.thermal.inlet_temperature_k == 290):
             raise RuntimeError("The dual-feed variant did not preserve the feed conditions.")
+        app.result_config = split_config
         app.show_results(split_result)
+        app.fields["cooling.inlet.second_temperature_k"][1].set("300")
+        snapshot = split_output / "saved-calculation.toml"
+        app.save_result_variant(snapshot)
+        restored = load_variant(snapshot)
+        if restored.unwrap() != split_config:
+            raise RuntimeError("The saved calculation does not match the inputs used by the solver.")
+        app.document = restored
+        app.populate()
+        reopened = app.draft().unwrap()
+        if reopened != split_config or app.near_wall_excess.get() != "Окислитель":
+            raise RuntimeError("Reopening a saved calculation changed the form inputs.")
+        replay_dir = directory / "replay"
+        replay_dir.mkdir(exist_ok=True)
+        replay = run_desktop_calculation(reopened, output_dir=replay_dir, config_path=snapshot)
+        if replay.rows != split_result.rows or replay.thermal != split_result.thermal:
+            raise RuntimeError("The reopened variant did not reproduce the calculation.")
         with log.open("a", encoding="utf-8") as stream:
             stream.write(
             f"PASS: {len(result.rows)} sections, CSV, XLSX, DOCX and PNG generated.\n"
             f"PASS: dual feed with {len(split_result.cooling_circuits)} independent circuits.\n"
+            "PASS: saved TOML reopened and reproduced all calculated sections.\n"
             f"NumPy {numpy_version}, CPU baseline: {', '.join(__cpu_baseline__)}\n",
             )
         return 0
