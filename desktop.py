@@ -142,7 +142,7 @@ FORM = (
             Field("component", "Компонент", choices={"Горючее": "fuel", "Окислитель": "oxidizer"}, default="Горючее"),
             Field("component_flow_fraction", "Доля расхода ṁ_охл/ṁ_комп", default="1.0"),
             Field("properties_source", "Источник свойств",
-                  choices={"Приложение А": "appendix_a", "Постоянные значения": "constant"},
+                  choices={"Приложение А": "appendix_a", "Постоянные значения": "constant", "CoolProp": "coolprop"},
                   default="Постоянные значения"),
             Field("rib_conductivity_w_m_k", "Теплопроводность рёбер λ_р, Вт/(м·К)"),
             Field("roughness_mm", "Абсолютная шероховатость Δ, мм"),
@@ -696,6 +696,24 @@ class DesktopApp:
                 self.build_core_readout(columns[1])
         self.refresh_passage()
         self.refresh_manual_fields()
+        if "cooling.flow.properties_source" in self.fields:
+            for key in ("operating.fuel", "operating.oxidizer", "cooling.flow.component"):
+                self.fields[key][1].trace_add("write", self.refresh_property_sources)
+            self.refresh_property_sources()
+
+    def refresh_property_sources(self, *_):
+        from sections.coolant_flow import coolprop_fluid
+
+        field, selection, _, widget, *_ = self.fields["cooling.flow.properties_source"]
+        component, role, *_ = self.fields["cooling.flow.component"]
+        name = self.fields[f"operating.{component.parse(role.get())}"][1].get()
+        definitions = self.document["operating"].get("custom_components", {})
+        choices = [label for label, code in field.choices.items()
+                   if code != "coolprop" or coolprop_fluid(name, definitions)]
+        widget.configure(values=choices)
+        if selection.get() == "CoolProp" and "CoolProp" not in choices:
+            selection.set("Постоянные значения")
+            self.status.set(f"CoolProp недоступен для «{name}». Проверь источник свойств.")
 
     def build_near_wall_controls(self, group, row):
         ttk.Label(group, text="Компонент в избытке", style="Form.TLabel").grid(
@@ -1366,6 +1384,28 @@ def verify_packaged_app(directory):
         source = directory / "variant.toml"
         save_variant(load_variant(DEFAULT_CONFIG), source)
         app = DesktopApp(root, source)
+        from sections.coolant_flow import coolprop_properties
+
+        for fluid in ("Hydrogen", "Oxygen", "Methane", "Helium", "Ammonia", "Ethanol", "Water"):
+            coolprop_properties(fluid)
+        hydrogen, _ = coolprop_properties("Hydrogen")
+        for temperature in (52, 75, 100, 150, 200, 300):
+            properties = hydrogen(temperature, 41e6)
+            with log.open("a", encoding="utf-8") as stream:
+                stream.write(f"CoolProp Hydrogen {temperature} K 41 MPa {properties}\n")
+        source_widget = app.fields["cooling.flow.properties_source"][3]
+        if "CoolProp" in source_widget.cget("values"):
+            raise RuntimeError("CoolProp must be hidden for the bundled kerosene.")
+        fuel = app.fields["operating.fuel"][1]
+        initial_fuel = fuel.get()
+        fuel.set("LH2")
+        if "CoolProp" not in source_widget.cget("values"):
+            raise RuntimeError("CoolProp is missing for LH2.")
+        app.fields["cooling.flow.properties_source"][1].set("CoolProp")
+        fuel.set(initial_fuel)
+        app.fields["cooling.flow.properties_source"][1].set(
+            app.fields["cooling.flow.properties_source"][2]
+        )
         directive = app.fields.get("operating.use_directive_core")
         initial_directive = directive is not None and directive[1].get()
         for key, text, expected in (("geometry.cylindrical_length_m", "0,28", 0.28),
@@ -1508,12 +1548,12 @@ def verify_packaged_app(directory):
                 and second.thermal.inlet_temperature_k == 290):
             raise RuntimeError("The dual-feed variant did not preserve the feed conditions.")
         app.show_results(split_result)
-        log.write_text(
+        with log.open("a", encoding="utf-8") as stream:
+            stream.write(
             f"PASS: {len(result.rows)} sections, CSV, XLSX, DOCX and PNG generated.\n"
             f"PASS: dual feed with {len(split_result.cooling_circuits)} independent circuits.\n"
             f"NumPy {numpy_version}, CPU baseline: {', '.join(__cpu_baseline__)}\n",
-            encoding="utf-8",
-        )
+            )
         return 0
     except Exception:
         log.write_text(traceback.format_exc(), encoding="utf-8")

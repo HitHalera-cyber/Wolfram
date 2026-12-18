@@ -26,6 +26,45 @@ COOLANT_NAMES = {
     for name in names
 }
 
+COOLPROP_FLUIDS = {
+    "Ethanol": "Ethanol", "H2O": "Water", "He": "Helium", "NH3": "Ammonia",
+    "LOX": "Oxygen", "LH2": "Hydrogen", "CH4": "Methane",
+}
+
+
+def coolprop_fluid(name, custom_components):
+    if name in custom_components:
+        return None
+    return COOLPROP_FLUIDS.get(COOLANT_NAMES.get(name.strip().casefold()))
+
+
+def coolprop_properties(fluid):
+    try:
+        from CoolProp import CoolProp as cp
+    except ImportError as error:
+        raise ValueError("Для источника CoolProp установи пакет CoolProp.") from error
+
+    state = cp.AbstractState("HEOS", fluid)
+    temperature_range = state.Tmin(), state.Tmax()
+    maximum_pressure = state.pmax()
+
+    def sample(temperature, pressure):
+        try:
+            if not temperature_range[0] <= temperature <= temperature_range[1] or not 0 < pressure <= maximum_pressure:
+                raise ValueError("Параметры вне диапазона модели.")
+            state.update(cp.PT_INPUTS, pressure, temperature)
+            if state.phase() == cp.iphase_twophase:
+                raise ValueError("Модель охлаждения требует однофазного потока.")
+            values = state.rhomass(), state.cpmass(), state.viscosity(), state.conductivity()
+            if not all(math.isfinite(value) and value > 0 for value in values):
+                raise ValueError("Получены недопустимые свойства.")
+        except (ValueError, RuntimeError) as error:
+            raise ValueError(f"CoolProp {fluid}: T={temperature:.2f} К, p={pressure / 1e6:.3f} МПа. {error}") from error
+        return dict(zip(PROPERTY_KEYS, values))
+
+    return sample, temperature_range
+
+
 # Rectangular-channel form factor on page 55.
 SHAPE_FACTORS = (
     (0.05, 1.50), (0.10, 1.32), (0.20, 1.25), (0.30, 1.10),
@@ -60,8 +99,10 @@ def select_coolant(config, operating, total_flow, mixture_ratio):
     name = operating[component].strip()
     custom = name in operating.get("custom_components", {})
     source = config.get("properties_source", "constant")
-    if source not in ("constant", "appendix_a"):
-        raise ValueError('В cooling.flow.properties_source укажи "constant" или "appendix_a".')
+    if source not in ("constant", "appendix_a", "coolprop"):
+        raise ValueError('В cooling.flow.properties_source укажи "constant", "appendix_a" или "coolprop".')
+    if source == "coolprop" and coolprop_fluid(name, operating.get("custom_components", {})) is None:
+        raise ValueError(f"CoolProp недоступен для охладителя «{name}».")
     if custom and source == "appendix_a":
         raise ValueError(f"Для компонента «{name}» задай постоянные свойства охладителя.")
     coolant = COOLANT_NAMES.get(name.casefold())
@@ -102,9 +143,17 @@ def solve_coolant(rows, passage, properties, settings, mass_flow, name, inlet, s
     coolant = COOLANT_NAMES[name.casefold()]
     inlet_state = inlet["temperature_k"], inlet["pressure_pa"]
     states = [inlet_state] * len(rows)
-    inlet_cp = appendix_properties(coolant, *inlet_state)["specific_heat_j_kg_k"]
-    minimum_pressure = appendix_minimum_pressure(coolant)
-    temperature_range = appendix_temperature_range(coolant)
+    use_coolprop = settings.get("properties_source") == "coolprop"
+    if use_coolprop:
+        properties_at, temperature_range = coolprop_properties(COOLPROP_FLUIDS[coolant])
+        minimum_pressure = None
+    else:
+        def properties_at(temperature, pressure):
+            return appendix_properties(coolant, temperature, pressure)
+
+        minimum_pressure = appendix_minimum_pressure(coolant)
+        temperature_range = appendix_temperature_range(coolant)
+    inlet_cp = properties_at(*inlet_state)["specific_heat_j_kg_k"]
     min_temperature, max_temperature = temperature_range
     outlet_index = len(rows) - 1 if rows[0]["coolant_flow_order"] == 1 else 0
     previous_cp = None
@@ -115,7 +164,7 @@ def solve_coolant(rows, passage, properties, settings, mass_flow, name, inlet, s
         state = states[a["i"] - first_section]
         if b is not None:
             state = tuple((x + y) / 2 for x, y in zip(state, states[b["i"] - first_section]))
-        return appendix_properties(coolant, *state)
+        return properties_at(*state)
 
     for _ in range(60):
         loss = add_coolant_flow(rows, passage, sample, settings, mass_flow)
@@ -149,7 +198,7 @@ def solve_coolant(rows, passage, properties, settings, mass_flow, name, inlet, s
             if all(abs(t - new_t) < 0.01 and abs(p - new_p) < 100
                    for (t, p), (new_t, new_p) in zip(states, lookup_states)):
                 if outside_temperature:
-                    raise _coolant_temperature_error(name, rows, temperature_range, temperature_limit_k)
+                    raise _coolant_temperature_error(name, rows, temperature_range, temperature_limit_k, use_coolprop)
                 for row, old, new in zip(rows, previous_cp, cp):
                     row["coolant_segment_cp_change_percent"] = 100 * abs(old - new) / new
                 rows[-1]["coolant_segment_cp_change_percent"] = ""
@@ -158,16 +207,17 @@ def solve_coolant(rows, passage, properties, settings, mass_flow, name, inlet, s
     if below_table:
         raise _coolant_pressure_error(name, rows, inlet_state[1], minimum_pressure)
     if outside_temperature:
-        raise _coolant_temperature_error(name, rows, temperature_range, temperature_limit_k)
+        raise _coolant_temperature_error(name, rows, temperature_range, temperature_limit_k, use_coolprop)
     raise ValueError(f"{name}: уточнение свойств охладителя по тракту не сошлось.")
 
 
-def _coolant_temperature_error(name, rows, temperature_range, temperature_limit_k):
+def _coolant_temperature_error(name, rows, temperature_range, temperature_limit_k, use_coolprop=False):
     flow = rows if rows[0]["coolant_flow_order"] == 1 else rows[::-1]
     low, high = temperature_range
     first = next(row for row in flow if not low <= row["coolant_T_K"] <= high)
+    source = "CoolProp" if use_coolprop else "приложения А"
     message = (
-        f"Расчётная температура {name} выходит за диапазон приложения А ({low:g}–{high:g} К). "
+        f"Расчётная температура {name} выходит за диапазон {source} ({low:g}–{high:g} К). "
         f"В сечении № {first['i']} (x={first['x_m']:.3f} м) расчёт дал "
         f"{first['coolant_T_K']:.2f} К."
     )

@@ -244,7 +244,8 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
             thermal_summary = circuit.thermal
         for row in rows:
             row["coolant_name"] = coolant_name
-        coolant_result = CoolantResult(coolant_name, coolant_flow, coolant_loss, coolant_properties is None)
+        coolant_result = CoolantResult(coolant_name, coolant_flow, coolant_loss,
+                                       flow_settings.get("properties_source") == "appendix_a")
     checks = []
     critical_check = None
     if limits is not None:
@@ -296,6 +297,8 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
         ))
     if thermal is not None:
         property_note = (
+            "Свойства охладителя рассчитываются в CoolProp по местным температуре и давлению."
+            if flow_settings.get("properties_source") == "coolprop" else
             "Свойства охладителя уточняются по расчётной температуре и табличному давлению."
             if coolant_properties is None else "Свойства охладителя заданы постоянными."
         )
