@@ -24,11 +24,13 @@ def build_mesh_figure(contour, rows, *, boundaries=(), inlet=None, detailed=True
     figure = Figure(figsize=(11, 6), layout="constrained")
     axes_list = figure.subplots(2 if detailed else 1, squeeze=False).flatten()
     for axes in axes_list:
-        axes.plot(contour_x, contour_radius, color="tab:blue")
-        axes.plot(contour_x, [-value for value in contour_radius], color="tab:blue")
-        axes.axhline(0, color="0.5", linewidth=0.6)
-        axes.vlines(locations, [-value for value in heights], heights, colors="tab:red", linewidth=0.55)
-        axes.vlines(locations[critical], -heights[critical], heights[critical], colors="darkred", linewidth=1.5)
+        axes.plot(contour_x, contour_radius, color="tab:blue", gid="geometry-outline")
+        axes.plot(contour_x, [-value for value in contour_radius], color="tab:blue", gid="geometry-outline")
+        axes.axhline(0, color="0.5", linewidth=0.6, gid="geometry-axis")
+        axes.vlines(locations, [-value for value in heights], heights, colors="tab:red",
+                    linewidth=0.55, gid="geometry-mesh")
+        axes.vlines(locations[critical], -heights[critical], heights[critical], colors="darkred",
+                    linewidth=1.5, gid="geometry-critical")
         axes.set(xlabel="Осевое расстояние x, мм", ylabel="Радиальная координата, мм")
         axes.grid(alpha=0.22)
         axes.format_coord = section_at

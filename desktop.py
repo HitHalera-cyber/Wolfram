@@ -20,8 +20,9 @@ from sections.config import validate_config
 from sections.custom_components import component_card
 
 DEFAULT_CONFIG = Path(__file__).with_name("variant.toml").resolve()
-from horizon_ui import (BG, PANEL, DOCK, EDGE, INK, MUTED, ACCENT, BRAND,
-                        ThermalSilk, Toast, TomlPresentation, configure_styles, set_icon)
+from horizon_ui import (BG, PANEL, EDGE, INK, MUTED, SELECTION,
+                        ThermalSilk, Toast, TomlPresentation, configure_styles, set_icon,
+                        style_preview_figure)
 FONT = "Segoe UI" if sys.platform == "win32" else "DejaVu Sans"
 
 DUAL_FEED_FLAG = "cooling.inlet.dual_feed"
@@ -119,7 +120,7 @@ FORM = (
             Field("contraction_angle_deg", "Угол входа β_вх, °"),
             Field("exit_angle_deg", "Угол выхода βₐ, °"),
         )),
-        ("Сгущение у критического сечения", "mesh", (
+        ("Сгущение сетки", "mesh", (
             Field("base_step_m", "Базовый шаг Δx, м"),
             Field("growth_ratio", "Коэффициент роста шага сетки"),
             Field("throat_layers", "Число шагов сгущения", int),
@@ -314,7 +315,7 @@ class DesktopApp:
 
     def build_window(self):
         self.root.columnconfigure(0, weight=1)
-        self.root.rowconfigure(3, weight=1)
+        self.root.rowconfigure(2, weight=1)
         self.focus_mode = False
         self.compact_dock = False
         self.ui_running = False
@@ -322,36 +323,41 @@ class DesktopApp:
         self.geometry_inputs = None
         self.geometry_sash = None
         self.toast = Toast(self.root, FONT)
-        self.header = ttk.Frame(self.root, padding=(22, 12, 22, 3))
+        self.header = ttk.Frame(self.root, padding=(20, 12))
         self.header.grid(row=0, column=0, sticky="ew")
-        tk.Label(self.header, text="Q.cold", font=(FONT, 25, "bold"), background=BG,
-                 foreground=BRAND).pack(side="left")
-        ttk.Label(self.header, textvariable=self.title).pack(side="left", padx=18)
-        ttk.Label(self.header, text="HORIZON", foreground=MUTED).pack(side="right")
-
-        self.tools = ttk.Frame(self.root, padding=(22, 4, 22, 6))
-        self.tools.grid(row=1, column=0, sticky="ew")
-        self.open_button = ttk.Button(self.tools, text="Открыть вариант…", command=self.open_variant)
-        self.open_button.pack(side="left")
-        self.save_button = ttk.Button(self.tools, text="Сохранить как…", command=self.save_current)
-        self.save_button.pack(side="left", padx=6)
-        self.edit_button = ttk.Button(self.tools, text="Редактор TOML…", command=self.edit_toml)
-        self.edit_button.pack(side="left")
-        self.run_button = ttk.Button(self.tools, text="Рассчитать", style="Accent.TButton",
+        ttk.Label(self.header, image=self.root._horizon_icon).pack(side="left", padx=(0, 9))
+        brand = ttk.Frame(self.header)
+        brand.pack(side="left")
+        ttk.Label(brand, text="Q.cold", font=(FONT, 22, "bold")).pack(anchor="w")
+        ttk.Label(brand, text="HORIZON", foreground=MUTED, font=(FONT, 8)).pack(anchor="w")
+        self.run_button = ttk.Button(self.header, text="Рассчитать", style="Accent.TButton",
                                      command=self.start_calculation)
         self.run_button.pack(side="right")
-        ttk.Button(self.tools, text="Focus · F11", command=self.toggle_focus).pack(side="right", padx=6)
-        ttk.Button(self.tools, text="Док", command=self.toggle_compact).pack(side="right")
-        ttk.Button(self.tools, text="Команды", command=self.open_commands).pack(side="right", padx=6)
+        ttk.Button(self.header, text="Focus · F11", command=self.toggle_focus).pack(side="right", padx=6)
+        ttk.Button(self.header, text="Команды", command=self.open_commands).pack(side="right")
+        self.file_commands = (
+            ("Открыть вариант…", self.open_variant),
+            ("Сохранить как…", self.save_current),
+            ("Редактор TOML…", self.edit_toml),
+        )
+        self.file_button = ttk.Menubutton(self.header, textvariable=self.title, width=24)
+        file_menu = tk.Menu(self.file_button, tearoff=False, background=PANEL, foreground=INK,
+                            activebackground=SELECTION, activeforeground=INK)
+        for label, command in self.file_commands:
+            file_menu.add_command(label=label, command=command)
+        self.file_button.configure(menu=file_menu)
+        self.file_button.pack(side="right", padx=6)
 
-        self.destination = ttk.Frame(self.root, padding=(22, 0, 22, 5))
-        self.destination.grid(row=2, column=0, sticky="ew")
+        self.destination = ttk.Frame(self.root, padding=(22, 6))
+        self.destination.grid(row=1, column=0, sticky="ew")
+        self.destination.grid_remove()
+        self.destination_open = False
         ttk.Label(self.destination, text="Папка отчётов").pack(side="left")
         ttk.Entry(self.destination, textvariable=self.folder).pack(side="left", fill="x", expand=True, padx=8)
         ttk.Button(self.destination, text="Выбрать…", command=self.choose_folder).pack(side="right")
 
         self.workspace = ttk.Frame(self.root)
-        self.workspace.grid(row=3, column=0, sticky="nsew", padx=15)
+        self.workspace.grid(row=2, column=0, sticky="nsew", padx=15)
         self.section_title = tk.StringVar(value="Двигатель")
         self.workspace_header = ttk.Label(self.workspace, textvariable=self.section_title,
                                           font=(FONT, 18, "bold"), padding=(12, 8, 12, 2))
@@ -366,12 +372,30 @@ class DesktopApp:
             if one_column:
                 panes = ttk.Panedwindow(tab, orient="horizontal")
                 panes.pack(fill="both", expand=True)
-                inputs = ttk.Frame(panes, width=380)
+                inputs = ttk.Frame(panes, width=285)
                 self.geometry_panes, self.geometry_inputs = panes, inputs
-                self.plot_frame = ttk.Frame(panes, padding=(4, 8, 8, 8))
-                panes.add(inputs, weight=1)
-                panes.add(self.plot_frame, weight=2)
-                self.plot_notice = ttk.Label(self.plot_frame, text="Нажми «Построить геометрию».")
+                plot_column = ttk.Frame(panes, padding=(12, 6, 0, 0))
+                panes.add(inputs, weight=0)
+                panes.add(plot_column, weight=1)
+                plot_header = ttk.Frame(plot_column)
+                plot_header.pack(fill="x", pady=(1, 10))
+                ttk.Label(plot_header, text=label, font=(FONT, 24, "bold")).pack(side="left")
+                self.geometry_button = ttk.Button(plot_header, text="Построить геометрию",
+                                                  command=self.start_geometry_preview)
+                self.geometry_button.pack(side="right")
+                self.plot_frame = ttk.Frame(plot_column, style="Plot.TFrame")
+                self.plot_frame.pack(fill="both", expand=True)
+                ttk.Label(self.plot_frame, text="Продольный вид", style="Plot.TLabel",
+                          padding=(12, 8)).pack(anchor="w")
+                ttk.Separator(self.plot_frame).pack(fill="x")
+                self.plot_controls = tk.Frame(self.plot_frame, name="qcold_plot_toolbar", background=PANEL)
+                for resource, color in (("background", PANEL), ("foreground", INK),
+                                        ("activeBackground", SELECTION), ("activeForeground", INK),
+                                        ("selectColor", SELECTION), ("highlightBackground", EDGE),
+                                        ("highlightColor", INK)):
+                    self.root.option_add(f"*qcold_plot_toolbar*{resource}", color)
+                self.plot_notice = ttk.Label(self.plot_frame, text="Постройте геометрию для предпросмотра",
+                                             style="Plot.TLabel", anchor="center")
                 tab = inputs
             self.form_tabs.append((page, tab, groups, one_column))
         self.results = ttk.Frame(self.notebook, padding=16)
@@ -379,19 +403,22 @@ class DesktopApp:
         self.build_results()
 
         self.footer = ttk.Frame(self.root, padding=(14, 2, 14, 10))
-        self.footer.grid(row=4, column=0, sticky="ew")
+        self.footer.grid(row=3, column=0, sticky="ew")
         self.indicator = ThermalSilk(self.footer)
         self.status_row = ttk.Frame(self.footer)
-        self.status_row.pack(fill="x")
         ttk.Label(self.status_row, textvariable=self.status, foreground=MUTED,
-                  wraplength=800, anchor="center").pack(side="left", expand=True, fill="x", pady=3)
+                  wraplength=680, anchor="w").pack(side="left", expand=True, fill="x", pady=3)
         self.focus_exit = ttk.Button(self.status_row, text="Выйти из Focus · Esc", command=self.toggle_focus)
+        self.reports_button = ttk.Button(self.status_row, text="Папка отчётов",
+                                         command=self.toggle_destination)
+        self.reports_button.pack(side="right")
         self.dock = ttk.Frame(self.footer, style="Dock.TFrame", padding=5)
-        self.dock.pack(anchor="center", pady=(3, 0))
+        self.dock.pack(anchor="center")
+        self.status_row.pack(fill="x")
         self.dock_labels = [label for label, _ in FORM]+["Результаты"]
         self.dock_buttons = []
-        for i,label in enumerate(self.dock_labels):
-            button = ttk.Button(self.dock, text=f"{i+1:02d}  {label}", style="Dock.TButton",
+        for i, label in enumerate(self.dock_labels):
+            button = ttk.Button(self.dock, text=label, style="Dock.TButton",
                                 command=lambda i=i: self.notebook.select(i))
             button.pack(side="left", padx=2)
             self.dock_buttons.append(button)
@@ -407,6 +434,10 @@ class DesktopApp:
             return
         active = self.notebook.index(self.notebook.select())
         self.section_title.set(self.dock_labels[active])
+        if active == 1 or self.focus_mode:
+            self.workspace_header.pack_forget()
+        else:
+            self.workspace_header.pack(before=self.notebook, anchor="w")
         self.update_focus_geometry()
         for i, button in enumerate(self.dock_buttons):
             button.configure(style="Selected.Dock.TButton" if i == active else "Dock.TButton")
@@ -414,23 +445,33 @@ class DesktopApp:
     def toggle_compact(self):
         self.compact_dock = not self.compact_dock
         for i, button in enumerate(self.dock_buttons):
-            button.configure(text=f"{i+1:02d}" if self.compact_dock else f"{i+1:02d}  {self.dock_labels[i]}")
+            button.configure(text=f"{i+1:02d}" if self.compact_dock else self.dock_labels[i])
+
+    def toggle_destination(self):
+        self.destination_open = not self.destination_open
+        if self.destination_open and self.focus_mode:
+            self.toggle_focus()
+        if self.destination_open and not self.focus_mode:
+            self.destination.grid()
+        else:
+            self.destination.grid_remove()
 
     def toggle_focus(self, _=None):
         self.focus_mode = not self.focus_mode
         if self.focus_mode:
-            for widget in (self.header, self.tools, self.destination):
+            for widget in (self.header, self.destination):
                 widget.grid_remove()
             self.dock.pack_forget()
-            self.workspace_header.pack_forget()
+            self.reports_button.pack_forget()
             self.focus_exit.pack(side="right")
         else:
-            for widget in (self.header, self.tools, self.destination):
-                widget.grid()
+            self.header.grid()
+            if self.destination_open:
+                self.destination.grid()
             self.focus_exit.pack_forget()
-            self.workspace_header.pack(before=self.notebook, anchor="w")
-            self.dock.pack(anchor="center", pady=(3, 0))
-        self.update_focus_geometry()
+            self.reports_button.pack(side="right")
+            self.dock.pack(before=self.status_row, anchor="center")
+        self.update_dock()
         return "break"
 
     def update_focus_geometry(self):
@@ -443,7 +484,7 @@ class DesktopApp:
             self.geometry_sash = panes.sashpos(0)
             panes.forget(inputs)
         elif not should_hide and not present:
-            panes.insert(0, inputs, weight=1)
+            panes.insert(0, inputs, weight=0)
             if self.geometry_sash is not None:
                 panes.sashpos(0, self.geometry_sash)
 
@@ -464,13 +505,12 @@ class DesktopApp:
         query = tk.StringVar()
         entry = ttk.Entry(frame, textvariable=query)
         entry.pack(fill="x", pady=(0, 9))
-        choices = tk.Listbox(frame, bg=PANEL, fg=INK, selectbackground="#573039",
+        choices = tk.Listbox(frame, bg=PANEL, fg=INK, selectbackground=SELECTION,
                              selectforeground=INK, font=(FONT,10), highlightthickness=0, bd=0)
         choices.pack(fill="both", expand=True)
-        commands = [(self.open_button.cget("text"), self.open_button.invoke),
-                    (self.save_button.cget("text"), self.save_button.invoke),
-                    (self.edit_button.cget("text"), self.edit_button.invoke),
-                    (self.run_button.cget("text"), self.run_button.invoke),
+        commands = list(self.file_commands) if not self.ui_running else []
+        commands += [(self.run_button.cget("text"), self.run_button.invoke),
+                    ("Папка отчётов", self.toggle_destination),
                     ("Режим Focus", self.toggle_focus),
                     ("Компактный док", self.toggle_compact)]
         commands += [(name, lambda i=i: self.notebook.select(i)) for i,name in enumerate(self.dock_labels)]
@@ -555,7 +595,7 @@ class DesktopApp:
     def populate(self):
         self.title.set(self.source_path.name)
         self.fields.clear()
-        self.busy_buttons.clear()
+        self.busy_buttons[:] = [self.geometry_button]
         for value in self.core_values.values():
             value.set("—")
         self.reset_geometry_plot()
@@ -565,6 +605,8 @@ class DesktopApp:
             for child in tab.winfo_children():
                 child.destroy()
             canvas = tk.Canvas(tab, background=BG, highlightthickness=0)
+            if one_column:
+                canvas.configure(width=270)
             scrollbar = ttk.Scrollbar(tab, orient="vertical", command=canvas.yview)
             scrollbar.pack(side="right", fill="y")
             canvas.pack(side="left", fill="both", expand=True)
@@ -598,7 +640,7 @@ class DesktopApp:
                     variable_type = tk.BooleanVar if field.kind is bool else tk.StringVar
                     variable = variable_type(value=initial)
                     label = ttk.Label(group, text=field.label, style="Form.TLabel",
-                                      wraplength=165 if one_column else 205)
+                                      wraplength=144 if one_column else 205)
                     label.grid(row=row, column=0, sticky="w", padx=(0, 10), pady=4)
                     key = f"{path}.{field.key}"
                     choices = list(field.choices) if field.choices else None
@@ -610,9 +652,9 @@ class DesktopApp:
                         widget = ttk.Label(group, textvariable=variable, style="Form.TLabel")
                     elif choices:
                         widget = ttk.Combobox(group, textvariable=variable, values=choices,
-                                              state="readonly", width=13 if one_column else 16)
+                                              state="readonly", width=8 if one_column else 16)
                     else:
-                        widget = ttk.Entry(group, textvariable=variable, width=13 if one_column else 16)
+                        widget = ttk.Entry(group, textvariable=variable, width=8 if one_column else 16)
                     widget.grid(row=row, column=1, sticky="ew", pady=4)
                     self.fields[key] = (field, variable, initial, widget, page, label)
                     if path in ("operating", "geometry", "mesh", "cooling", "cooling.inlet"):
@@ -642,9 +684,7 @@ class DesktopApp:
                 if path == "cooling.limits":
                     self.fields[COOLANT_LIMIT_FLAG][1].trace_add("write", self.refresh_coolant_limit)
                     self.refresh_coolant_limit()
-            if one_column:
-                self.add_preview_button(columns[0], "Построить геометрию")
-            elif groups[0][1] == "operating":
+            if groups[0][1] == "operating":
                 self.build_core_readout(columns[1])
         self.refresh_passage()
 
@@ -808,9 +848,9 @@ class DesktopApp:
             self.passage_canvas = None
         if self.plot_canvas is not None:
             self.plot_canvas.get_tk_widget().pack_forget()
-            self.plot_toolbar.pack_forget()
+            self.plot_controls.pack_forget()
         self.geometry_is_current = False
-        self.plot_notice.pack(padx=12, pady=25)
+        self.plot_notice.pack(fill="both", expand=True, padx=12, pady=25)
 
     def invalidate_geometry(self, *_):
         if self.geometry_is_current:
@@ -826,11 +866,13 @@ class DesktopApp:
         for key, _, precision in CORE_OUTPUTS:
             self.core_values[key].set(format(getattr(geometry.chamber, key), precision))
         figure = build_mesh_figure(geometry.contour, geometry.rows, detailed=False)
+        style_preview_figure(figure)
         self.plot_notice.pack_forget()
         if self.plot_canvas is None:
             figure.set_size_inches(6.4, 4.5)
             self.plot_canvas = FigureCanvasTkAgg(figure, master=self.plot_frame)
-            self.plot_toolbar = NavigationToolbar2Tk(self.plot_canvas, self.plot_frame, pack_toolbar=False)
+            self.plot_toolbar = NavigationToolbar2Tk(self.plot_canvas, self.plot_controls, pack_toolbar=False)
+            self.plot_toolbar.pack(fill="x")
         else:
             width, height = self.plot_canvas.figure.get_size_inches()
             figure.set_size_inches(width, height)
@@ -838,7 +880,7 @@ class DesktopApp:
             self.plot_canvas.figure = figure
             figure.set_canvas(self.plot_canvas)
             self.plot_toolbar.update()
-        self.plot_toolbar.pack(side="bottom", fill="x")
+        self.plot_controls.pack(side="bottom", fill="x")
         self.plot_canvas.get_tk_widget().pack(fill="both", expand=True)
         self.plot_canvas.draw()
         if self.passage_frame is not None and geometry.passage_type is not None:
@@ -1074,7 +1116,7 @@ class DesktopApp:
             self.indicator.stop()
             self.indicator.pack_forget()
         self.create_word_button.configure(state="normal" if not running and self.result is not None else "disabled")
-        for button in (self.run_button, self.open_button, self.save_button, self.edit_button, *self.busy_buttons):
+        for button in (self.run_button, self.file_button, *self.busy_buttons):
             button.configure(state="disabled" if running else "normal")
 
     def poll_calculation(self):

@@ -7,19 +7,22 @@ import tkinter as tk
 from tkinter import ttk
 import zlib
 
-BG = "#101012"
-PANEL = "#1b1b1f"
-DOCK = "#242429"
-EDGE = "#38383d"
-INK = "#f1f1f3"
-MUTED = "#a3a3ae"
-ACCENT = "#a90d19"
-BRAND = "#b3101d"
-FIELD = "#141417"
+BG = "#090a0d"
+PANEL = "#15171e"
+DOCK = "#222631"
+EDGE = "#414958"
+INK = "#ffffff"
+MUTED = "#cad3e2"
+ACCENT = "#d9002b"
+BRAND = "#ff2e52"
+FIELD = "#0d1016"
+SELECTION = "#551c31"
 
 
 def icon_png(size=48):
     """Render the graphite Q mark once, with a red inset outline."""
+    panel = (*bytes.fromhex(DOCK[1:]), 255)
+    accent = (*bytes.fromhex(BRAND[1:]), 255)
     def rounded(x, y, a, b, c, d, r):
         dx = max(a + r - x, 0, x - (c - r))
         dy = max(b + r - y, 0, y - (d - r))
@@ -31,9 +34,9 @@ def icon_png(size=48):
             x, y = (i + .5) * 64 / size, (j + .5) * 64 / size
             color = (0, 0, 0, 0)
             if rounded(x, y, 2, 2, 62, 62, 13):
-                color = (33, 33, 37, 255)
+                color = panel
                 if rounded(x, y, 8, 8, 56, 56, 9) and not rounded(x, y, 10, 10, 54, 54, 7):
-                    color = (169, 13, 25, 255)
+                    color = accent
                 dist = math.hypot(x - 31, y - 30)
                 if 10 <= dist <= 15 or (34 <= x <= 47 and 34 <= y <= 47 and abs(x-y) <= 2.5):
                     color = (241, 241, 243, 255)
@@ -67,32 +70,35 @@ def configure_styles(root, font):
     style.theme_use("clam")
     style.configure(".", font=(font, 10), background=BG, foreground=INK,
                     bordercolor=EDGE, lightcolor=EDGE, darkcolor=EDGE,
-                    troughcolor=FIELD, selectbackground="#573039", selectforeground=INK,
+                    troughcolor=FIELD, selectbackground=SELECTION, selectforeground=INK,
                     fieldbackground=FIELD, insertcolor=INK, arrowcolor=MUTED)
     for name in ("TEntry", "TCombobox"):
         style.configure(name, padding=5, fieldbackground=FIELD, foreground=INK,
-                        selectbackground="#573039", selectforeground=INK)
+                        selectbackground=SELECTION, selectforeground=INK)
         style.map(name, fieldbackground=[("disabled", PANEL), ("readonly", FIELD)],
                   foreground=[("disabled", MUTED)], bordercolor=[("focus", BRAND)])
     root.option_add("*TCombobox*Listbox.background", PANEL)
     root.option_add("*TCombobox*Listbox.foreground", INK)
-    root.option_add("*TCombobox*Listbox.selectBackground", "#573039")
+    root.option_add("*TCombobox*Listbox.selectBackground", SELECTION)
     root.option_add("*TCombobox*Listbox.selectForeground", INK)
-    style.configure("TButton", padding=(12, 7), background=DOCK, foreground=INK,
-                    relief="flat", borderwidth=1)
-    style.map("TButton", background=[("disabled", PANEL), ("pressed", "#39393e"), ("active", "#303036")],
+    for name in ("TButton", "TMenubutton"):
+        style.configure(name, padding=(12, 7), background=DOCK, foreground=INK,
+                        relief="flat", borderwidth=1)
+    style.map("TButton", background=[("disabled", PANEL), ("pressed", "#353d4d"), ("active", "#2c3442")],
               foreground=[("disabled", "#888893")])
     style.configure("Accent.TButton", background=ACCENT, foreground="white",
                     font=(font, 10, "bold"), bordercolor=ACCENT)
-    style.map("Accent.TButton", background=[("disabled", PANEL), ("pressed", "#870b15"), ("active", BRAND)],
+    style.map("Accent.TButton", background=[("disabled", PANEL), ("pressed", "#aa0022"), ("active", "#db002b")],
               foreground=[("disabled", MUTED)])
-    style.configure("Dock.TButton", padding=(8, 7), background=DOCK, relief="flat", borderwidth=0,
+    style.configure("Dock.TButton", padding=(8, 7), background=BG, relief="flat", borderwidth=0,
                     font=(font, 10))
-    style.map("Dock.TButton", background=[("active", "#323238")])
-    style.configure("Selected.Dock.TButton", background="#391e23", foreground=INK,
-                    padding=(8, 7), borderwidth=0, font=(font, 10, "bold"))
-    style.map("Selected.Dock.TButton", background=[("active", "#48252b")])
-    style.configure("Dock.TFrame", background=DOCK, borderwidth=1, relief="solid")
+    style.map("Dock.TButton", background=[("active", DOCK)])
+    style.configure("Selected.Dock.TButton", background=SELECTION, foreground=INK,
+                    padding=(8, 7), borderwidth=1, bordercolor=BRAND, font=(font, 10, "bold"))
+    style.map("Selected.Dock.TButton", background=[("active", "#681f37")])
+    style.configure("Dock.TFrame", background=BG)
+    style.configure("Plot.TFrame", background=FIELD, borderwidth=1, relief="solid")
+    style.configure("Plot.TLabel", background=FIELD, foreground=MUTED)
     style.configure("Horizon.TNotebook", borderwidth=0, background=BG, padding=0)
     style.layout("Horizon.TNotebook.Tab", [])
     style.configure("Section.TLabelframe", background=PANEL, bordercolor=EDGE, relief="solid", borderwidth=1)
@@ -103,6 +109,36 @@ def configure_styles(root, font):
     style.configure("Treeview", rowheight=27, fieldbackground=PANEL, background=PANEL, foreground=INK)
     style.configure("Treeview.Heading", font=(font, 10, "bold"), background=DOCK, foreground=INK)
     style.map("Treeview.Heading", background=[("active", "#303036")])
+
+
+def style_preview_figure(figure):
+    """Apply the desktop palette to the preview figure."""
+    from matplotlib.patheffects import Normal, Stroke
+
+    figure.set_facecolor(FIELD)
+    for axes in figure.axes:
+        axes.set_facecolor(FIELD)
+        axes.tick_params(colors=MUTED)
+        axes.xaxis.label.set_color(MUTED)
+        axes.yaxis.label.set_color(MUTED)
+        axes.title.set_color(INK)
+        for spine in axes.spines.values():
+            spine.set_color(EDGE)
+        axes.grid(color="#252c38", alpha=1)
+        for line in axes.get_lines():
+            if line.get_gid() == "geometry-outline":
+                line.set_color(BRAND)
+                line.set_linewidth(2)
+                line.set_path_effects([Stroke(linewidth=5, foreground=BRAND, alpha=.19), Normal()])
+                line.set_zorder(3)
+            elif line.get_gid() == "geometry-axis":
+                line.set_color("#708098")
+                line.set_linestyle("--")
+        for collection in axes.collections:
+            if collection.get_gid() == "geometry-mesh":
+                collection.set_color("#42516c")
+            elif collection.get_gid() == "geometry-critical":
+                collection.set_color("#80a8ef")
 
 
 class ThermalSilk(tk.Canvas):
@@ -135,7 +171,7 @@ class ThermalSilk(tk.Canvas):
             f = (target-lengths[j])/(lengths[j+1]-lengths[j])
             self.samples.append(tuple(a+(b-a)*f for a,b in zip(points[j],points[j+1])))
         self.colors = []
-        stops = ((0., (169,13,25)), (.36,(179,16,29)), (.68,(137,131,139)), (1.,(167,176,184)))
+        stops = ((0., (217,0,43)), (.36,(255,46,82)), (.68,(137,131,139)), (1.,(167,176,184)))
         for i in range(80):
             x = i/79
             for (p,a),(q,b) in zip(stops, stops[1:]):
