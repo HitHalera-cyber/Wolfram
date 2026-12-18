@@ -108,12 +108,8 @@ jobs:
         run: |
           soffice --headless --convert-to pdf --outdir word-example word-example/cooling_report.docx
           pdftotext -f 1 -l 1 -layout word-example/cooling_report.pdf word-example/contents.txt
-          grep -Eq 'ВВЕДЕНИЕ.*[[:digit:]]+[[:space:]]*
-          if-no-files-found: error
- word-example/contents.txt
-          grep -Eq '^[[:space:]]+2[[:space:]]*
-          if-no-files-found: error
- word-example/contents.txt
+          grep -Eq 'ВВЕДЕНИЕ.*[[:digit:]]+[[:space:]]*$' word-example/contents.txt
+          grep -Eq '^[[:space:]]+2[[:space:]]*$' word-example/contents.txt
       - uses: actions/upload-artifact@v4
         with:
           name: Q.cold-Word-example
