@@ -3,7 +3,7 @@ name: Windows installer
 on:
   workflow_dispatch:
   push:
-    branches: [main, ui/horizon]
+    branches: [main, ui/horizon, codex/horizon-chamber-settings]
     paths:
       - ".github/workflows/windows-installer.yml"
       - "packaging/**"

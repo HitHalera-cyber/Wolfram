@@ -9,6 +9,7 @@ import sys
 import tempfile
 import tkinter as tk
 import traceback
+from collections.abc import MutableMapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -57,8 +58,6 @@ class Field:
     def display(self, value):
         if self.choices:
             return next((caption for caption, stored in self.choices.items() if stored == value), value)
-        if self.kind is list:
-            return "; ".join(map(str, value))
         if self.scale != 1.0:
             return str(value / self.scale)
         return str(value)
@@ -77,14 +76,6 @@ class Field:
             return value
         if not value and not self.required:
             return None
-        if self.kind is list:
-            try:
-                result = [float(part.replace(",", ".")) for part in value.split(";")]
-                if len(result) == 2 and all(map(math.isfinite, result)) and 0 < result[0] < result[1]:
-                    return result
-            except ValueError:
-                pass
-            raise ValueError(f"В поле «{self.label}» нужны две возрастающие границы больше нуля через точку с запятой.")
         try:
             number = self.kind(value.replace(",", "."))
             if self.scale != 1.0:
@@ -107,13 +98,13 @@ FORM = (
             Field("exit_pressure_pa", "Давление на срезе pₐ, МПа", scale=1e6),
             Field("use_directive_core", "Использовать параметры ядра из варианта", bool, default=True),
             Field("mixture_ratio", "Фиксированное K_m (по желанию)", required=False),
-            Field("mixture_ratio_bounds", "Границы подбора K_m (мин.; макс.)", list),
         )),
     )),
     ("Камера и сетка", (
         ("Геометрия камеры", "geometry", (
             Field("chamber_area_ratio", "Отношение площадей F_кс/F_кр"),
-            Field("characteristic_length_m", "Характеристическая длина L*, м"),
+            Field("characteristic_length_m", "Характеристическая длина L*, м", required=False),
+            Field("cylindrical_length_m", "Длина цилиндрического участка без сужения, м", required=False),
             Field("chamber_rounding_ratio", "Радиус скругления R_вх/r_кс"),
             Field("throat_rounding_ratio", "Радиус скругления R_кр/r_кр"),
             Field("conical_contraction", "Коническая вставка", choices={"Да": True, "Нет": False}),
@@ -238,6 +229,9 @@ def write_calculation_error():
 
 def parse_desktop_variant(text):
     document = tomlkit.parse(text)
+    operating = document.get("operating")
+    if isinstance(operating, MutableMapping):
+        operating.pop("mixture_ratio_bounds", None)
     validate_config(document.unwrap())
     return document
 
