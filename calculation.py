@@ -15,6 +15,7 @@ from sections.mesh_plot import save_mesh_plot
 from sections.limits import LimitCheck, check_cooling_limits, check_outlet_critical_temperature
 from sections.sections import make_sections, mesh_from_config, write_sections
 from sections.radiation import add_radiation
+from sections.radiation_tables import CO2_EMISSIVITY_MAX_TEMPERATURE_K
 from sections.thermal import add_thermal_balance
 
 
@@ -325,6 +326,10 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
         method_notes.append(("Излучение", "Формулы (4.5)–(4.6). "
                              f"Длина луча {radiation['equivalent_path_m']:g} м и "
                              f"пропускание слоя {radiation['layer_transmission']:g} заданы в конфигурации."))
+        if rows[0]["radiation_co2_emissivity"] > 0 and chamber.temperature_k > CO2_EMISSIVITY_MAX_TEMPERATURE_K:
+            method_notes.append(("Рис. 4.7б", f"При температуре ядра {chamber.temperature_k:g} К "
+                                 "излучательная способность CO₂ взята по строке "
+                                 f"{CO2_EMISSIVITY_MAX_TEMPERATURE_K:g} К."))
         if rows[0]["radiation_h2o_beta_extrapolated"]:
             method_notes.append(("Рис. 4.7в", "Поправка H₂O линейно экстраполирована "
                                  f"с 2000 и 3000 К до {chamber.temperature_k:g} К."))

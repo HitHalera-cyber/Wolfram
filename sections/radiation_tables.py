@@ -7,6 +7,9 @@ from functools import lru_cache
 from pathlib import Path
 
 
+CO2_EMISSIVITY_MAX_TEMPERATURE_K = 3800.0
+
+
 @lru_cache(maxsize=2)
 def _load_table(filename):
     with Path(__file__).with_name(filename).open(encoding="utf-8", newline="") as stream:
@@ -57,7 +60,9 @@ def h2o_base_emissivity(temperature_k, density_path_kg_m2):
 
 
 def co2_emissivity(temperature_k, pressure_path_mpa_m):
-    """Figure 4.7b, carbon-dioxide emissivity after interpolating lg ε."""
+    """Figure 4.7b, using the last temperature row above 3800 K."""
+    if math.isfinite(temperature_k):
+        temperature_k = min(temperature_k, CO2_EMISSIVITY_MAX_TEMPERATURE_K)
     log_emissivity = _interpolate("figure_4_7b_co2.csv", temperature_k, pressure_path_mpa_m, "pCO₂·l, МПа·м")
     return 10**log_emissivity
 
