@@ -17,7 +17,7 @@ from tkinter import filedialog, messagebox, ttk
 
 import tomlkit
 
-from sections.config import DEFAULT_NEAR_WALL_PROFILE, NEAR_WALL_PROFILES, validate_config
+from sections.config import DEFAULT_NEAR_WALL_PROFILE, FILM_FIELDS, NEAR_WALL_PROFILES, validate_config
 from sections.custom_components import component_card
 
 DEFAULT_CONFIG = Path(__file__).with_name("variant.toml").resolve()
@@ -34,6 +34,7 @@ MANUAL_FIELDS = ("operating.mixture_ratio", "geometry.cylindrical_length_m")
 NEAR_WALL_PATH = "cooling.near_wall_layer"
 WALL_CP_FLAG = f"{NEAR_WALL_PATH}.equilibrium_wall_cp"
 WALL_CP_FIELD = f"{NEAR_WALL_PATH}.cp_at_wall_j_kg_k"
+FILM_FLAG = f"{NEAR_WALL_PATH}.film_enabled"
 NEAR_WALL_OUTPUTS = {
     "mixture_ratio", "excess_oxidizer", "cp_gas_j_kg_k", "gas_constant_j_kg_k", "viscosity_pa_s",
 }
@@ -170,6 +171,15 @@ FORM = (
             Field("cp_gas_j_kg_k", "Теплоёмкость газа c_p,г, Дж/(кг·К)"),
             Field("gas_constant_j_kg_k", "Газовая постоянная R_г, Дж/(кг·К)"),
             Field("viscosity_pa_s", "Динамическая вязкость μ_г, Па·с"),
+        )),
+        ("Жидкая завеса", NEAR_WALL_PATH, (
+            Field("film_enabled", "Включить завесу", bool, default=False),
+            Field("film_x_m", "Координата ввода x, м", required=False),
+            Field("film_mass_flow_kg_s", "Расход на завесу, кг/с", required=False),
+            Field("film_destruction_temperature_k", "Температура разрушения плёнки, К", required=False),
+            Field("film_enthalpy_rise_j_kg", "Нагрев и разрушение плёнки, кДж/кг", required=False, scale=1000),
+            Field("film_stability", "Коэффициент устойчивости плёнки", required=False),
+            Field("film_recovery_length_m", "Длина восстановления конвекции, м", required=False),
         )),
         ("Излучение", "radiation", (
             Field("wall_emissivity", "Степень черноты стенки ε_ст"),
@@ -603,6 +613,7 @@ class DesktopApp:
         self.reset_geometry_plot()
         self.passage_frame = None
         self.passage_canvas = None
+        self.film_readout = None
         for page, tab, groups, one_column in self.form_tabs:
             for child in tab.winfo_children():
                 child.destroy()
@@ -683,7 +694,14 @@ class DesktopApp:
                         button = ttk.Button(buttons, text=title, command=lambda role=role: self.edit_component(role))
                         button.pack(side="left", padx=(0, 6))
                         self.busy_buttons.append(button)
-                if path == NEAR_WALL_PATH:
+                if path == NEAR_WALL_PATH and fields[0].key == "film_enabled":
+                    self.film_readout = tk.StringVar()
+                    ttk.Label(group, textvariable=self.film_readout, wraplength=310,
+                              style="Form.TLabel").grid(row=len(fields), columnspan=2, sticky="w", pady=(8, 0))
+                    for key in ("film_enabled", *FILM_FIELDS):
+                        self.fields[f"{NEAR_WALL_PATH}.{key}"][1].trace_add("write", self.refresh_film_controls)
+                    self.refresh_film_controls()
+                elif path == NEAR_WALL_PATH:
                     self.build_near_wall_controls(group, len(fields))
                     self.fields[WALL_CP_FLAG][1].trace_add("write", self.refresh_wall_cp)
                     self.refresh_wall_cp()
@@ -1033,6 +1051,15 @@ class DesktopApp:
         equilibrium = self.fields[WALL_CP_FLAG][1].get()
         self.fields[WALL_CP_FIELD][3].configure(state="disabled" if equilibrium else "normal")
 
+    def refresh_film_controls(self, *_):
+        if self.film_readout is None:
+            return
+        enabled = self.fields[FILM_FLAG][1].get()
+        for key in FILM_FIELDS:
+            widget = self.fields[f"{NEAR_WALL_PATH}.{key}"][3]
+            widget.configure(state="normal" if enabled else "disabled")
+        self.film_readout.set("Доли и остаток расхода появятся после расчёта." if enabled else "")
+
     def draft(self, *, validate=True):
         document = copy.deepcopy(self.document)
         for key, (field, variable, initial, widget, _, _) in self.fields.items():
@@ -1291,6 +1318,7 @@ class DesktopApp:
         self.create_word_button.configure(state="disabled")
         self.outlet_caption.configure(text="Охладитель на выходе")
         self.circuit_lines.pack_forget()
+        self.refresh_film_controls()
         self.checks.delete(*self.checks.get_children())
         for value in self.result_cards.values():
             value.set("—")
@@ -1299,6 +1327,8 @@ class DesktopApp:
 
     def show_results(self, result):
         self.result = result
+        if self.film_readout is not None and self.fields[FILM_FLAG][1].get() and result.film is not None:
+            self.film_readout.set("По последнему расчёту. " + result.film.summary())
         self.result_cards["sections"].set(str(len(result.rows)))
         temperature = max((row.get("wall_gas_side_T_K", 0) for row in result.rows), default=0)
         self.result_cards["wall"].set(f"{temperature:.1f} К" if result.thermal else "—")

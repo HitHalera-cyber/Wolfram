@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 from Soplo_Table import DATA_DIR, TABLE_FILENAME
 from sections.config import DEFAULT_NEAR_WALL_PROFILE, NEAR_WALL_PROFILES, validate_config
 from sections.coolant_flow import select_coolant, solve_coolant
+from sections.film import FilmResult, apply_liquid_film, insert_film_station
 from sections.cooling import (
     AnnularPassage, CorrugatedInsert, RectangularRibs,
     add_coolant_inlet, add_cooling_geometry, add_split_coolant_inlets, coolant_paths, section_boundaries,
@@ -76,6 +77,7 @@ class CalculationResult(CalculationGeometry):
     cooling_circuits: tuple[CoolingCircuitResult, ...] = ()
     word_path: Path | None = None
     method_notes: tuple[tuple[str, str], ...] = ()
+    film: FilmResult | None = None
 
     @property
     def coolant_supply_insufficient(self):
@@ -109,6 +111,9 @@ def _calculate_geometry(config, *, include_radiation=False):
             passage_class = CorrugatedInsert if passage_type == "corrugated" else RectangularRibs
             passage = passage_class.from_config(cooling, throat_diameter)
             contour = passage.mark_pitch_transitions(contour)
+        layer = cooling.get("near_wall_layer", {})
+        if layer.get("film_enabled"):
+            contour = insert_film_station(contour, layer["film_x_m"])
     rows = make_sections(
         contour, None, None, chamber.temperature_k, chamber.pressure_pa,
         chamber.gamma, chamber.gas_constant, mesh=mesh, section_flow=chamber.section_flow,
@@ -163,6 +168,7 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
     thermal_summary = None
     circuits = ()
     chamber_radiative_flux = None
+    film = None
     cooling = config.get("cooling")
     inlet = cooling.get("inlet") if cooling is not None else None
     flow_settings = cooling.get("flow") if cooling is not None else None
@@ -241,6 +247,12 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
                                                 sum(circuit.thermal.heat_w for circuit in circuits))
         else:
             circuit = solve_circuit(rows, coolant_flow)
+            if layer is not None and layer.get("film_enabled"):
+                film = apply_liquid_film(rows, layer, coolant_flow, chamber.mass_flow_kg_s)
+                circuit = solve_circuit(rows, coolant_flow)
+                injection = next(row for row in rows if row["x_m"] == film.injection_x_m)
+                if injection["coolant_pressure_pa"] <= injection["p_Pa"]:
+                    raise ValueError("Давление охладителя в сечении ввода завесы должно быть выше давления газа.")
             coolant_loss = circuit.friction_loss_pa
             thermal_summary = circuit.thermal
         for row in rows:
@@ -323,6 +335,11 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
     if thermal is not None and layer is not None:
         profile = layer.get("profile", DEFAULT_NEAR_WALL_PROFILE)
         method_notes.append(("Модель пристенка", NEAR_WALL_PROFILES[profile]))
+    if film is not None:
+        method_notes.append(("Жидкая завеса · теплообмен",
+                             f"Ввод x = {film.injection_x_m:g} м, длина плёнки {film.liquid_length_m:.4f} м. "
+                             "На плёнке сохраняется излучение. За плёнкой конвекция восстанавливается "
+                             "линейно на заданной длине. Термохимия перемешивания не рассчитывается."))
     if rows[0].get("convection_B_extrapolated"):
         method_notes.append(("Рис. 4.4", f"Коэффициент B экстраполирован при k = {chamber.gamma:g}."))
     if radiation is not None:
@@ -355,7 +372,7 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
         excel_path=excel.resolve() if excel is not None else None,
         mesh_plot_path=plot.resolve() if plot is not None else None,
         coolant_temperature_limit_k=coolant_limit, cooling_circuits=circuits,
-        word_path=word.resolve() if word is not None else None, method_notes=tuple(method_notes),
+        word_path=word.resolve() if word is not None else None, method_notes=tuple(method_notes), film=film,
     )
     if word is not None:
         from sections.word_report import write_word_report

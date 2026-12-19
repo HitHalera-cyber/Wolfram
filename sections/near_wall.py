@@ -134,7 +134,8 @@ def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity, *, w
                 integral = profile_integrals[rows[1]["i"]]
             velocity_factor = phi1 / integral**0.15
         alpha = b * velocity_factor * q_factor * s_per_kelvin / row["D_over_D_throat"]**1.82
-        return b, s_per_kelvin * delta_temperature, alpha, alpha * delta_temperature, cp_at_wall
+        convective_flux = alpha * delta_temperature * row.get("film_convective_factor", 1.0)
+        return b, s_per_kelvin * delta_temperature, alpha, convective_flux, cp_at_wall
 
     # Initialize the wall field using the local profile factor.
     full = False
@@ -179,7 +180,8 @@ def _march(rows, evaluate, conductivity, mass_flow, heat_capacity,
         prev_weight = weight = 0.5
         if previous_row is not None:
             axial_first = previous_row if previous_row["i"] < row["i"] else row
-            capacity_rate = mass_flow * axial_first.get("coolant_segment_cp_j_kg_k", heat_capacity)
+            segment_flow = previous_row.get("coolant_mass_flow_kg_s", mass_flow)
+            capacity_rate = segment_flow * axial_first.get("coolant_segment_cp_j_kg_k", heat_capacity)
             area_per_capacity = axial_first["wall_area_to_next_m2"] / capacity_rate
             if singular_head and axial_first is rows[0]:
                 # Integral of the linearly varying regular part times x^-0.15.

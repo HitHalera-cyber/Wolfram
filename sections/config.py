@@ -12,6 +12,8 @@ NEAR_WALL_PROFILES = {
     "layer_at_throat": "До горла, переход за горлом",
     "layer_to_exit": "До среза сопла",
 }
+FILM_FIELDS = ("film_x_m", "film_mass_flow_kg_s", "film_destruction_temperature_k",
+               "film_enthalpy_rise_j_kg", "film_stability", "film_recovery_length_m")
 
 
 def _fields(table, path, *, numbers="", strings="", integers="", booleans="", arrays="",
@@ -148,6 +150,18 @@ def validate_config(config):
         if not isinstance(profile, str) or profile not in NEAR_WALL_PROFILES:
             choices = ", ".join(NEAR_WALL_PROFILES)
             raise ValueError(f"В cooling.near_wall_layer.profile выбери одно из значений: {choices}.")
+        layer_path = "cooling.near_wall_layer"
+        _fields(layer, layer_path, optional_booleans="film_enabled", optional_numbers=" ".join(FILM_FIELDS))
+        if layer.get("film_enabled"):
+            _fields(layer, layer_path, numbers=" ".join(FILM_FIELDS))
+            if layer["film_x_m"] < 0 or any(layer[key] <= 0 for key in FILM_FIELDS[1:]):
+                raise ValueError("Координата завесы должна быть неотрицательной, остальные параметры — положительными.")
+            if layer["film_stability"] > 1:
+                raise ValueError("Коэффициент устойчивости жидкой плёнки должен быть не больше 1.")
+            if not inlet or inlet.get("dual_feed") or flow is None or cooling.get("thermal") is None:
+                raise ValueError("Для жидкой завесы нужны тепловой баланс и один контур с подачей охладителя.")
+            if flow.get("component", "fuel") != "fuel" or layer.get("excess_component", "fuel") != "fuel":
+                raise ValueError("Жидкая завеса в этой модели отбирается из горючего при избытке горючего у стенки.")
     thermal = table("cooling.thermal", cooling, required=False)
     if thermal is not None:
         _fields(thermal, "cooling.thermal", numbers="wall_conductivity_w_m_k", optional_strings="convection_model",

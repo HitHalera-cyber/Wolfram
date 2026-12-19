@@ -256,8 +256,8 @@ def add_coolant_flow(rows, passage, sample, settings, mass_flow):
                 or not math.isfinite(rib_conductivity) or rib_conductivity <= 0):
             raise ValueError("В cooling.flow.rib_conductivity_w_m_k нужна положительная теплопроводность.")
 
-    def flow_at(geometry, density, viscosity):
-        speed = mass_flow / (density * geometry["coolant_flow_area_m2"])
+    def flow_at(geometry, density, viscosity, local_flow):
+        speed = local_flow / (density * geometry["coolant_flow_area_m2"])
         diameter = geometry["coolant_hydraulic_D_m"]
         reynolds = density * speed * diameter / viscosity
         return speed, diameter, reynolds
@@ -269,7 +269,7 @@ def add_coolant_flow(rows, passage, sample, settings, mass_flow):
                    for value in (density, specific_heat, viscosity, conductivity)):
             raise ValueError("Свойства охладителя должны быть положительными числами.")
         prandtl = specific_heat * viscosity / conductivity
-        speed, diameter, reynolds = flow_at(row, density, viscosity)
+        speed, diameter, reynolds = flow_at(row, density, viscosity, row.get("coolant_mass_flow_kg_s", mass_flow))
         if reynolds < 3500:
             nusselt = 0.33 * reynolds**0.5 * prandtl**(1 / 3)
         else:
@@ -305,7 +305,8 @@ def add_coolant_flow(rows, passage, sample, settings, mass_flow):
         geometry = passage.geometry_at((current["D_m"] + following["D_m"]) / 2)
         segment = sample(current, following)
         density = segment["density_kg_m3"]
-        speed, diameter, reynolds = flow_at(geometry, density, segment["viscosity_pa_s"])
+        local_flow = current.get("coolant_mass_flow_kg_s", mass_flow)
+        speed, diameter, reynolds = flow_at(geometry, density, segment["viscosity_pa_s"], local_flow)
         axial_first["coolant_segment_cp_j_kg_k"] = segment["specific_heat_j_kg_k"]
         aspect = None
         if ribbed:
