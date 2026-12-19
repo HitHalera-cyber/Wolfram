@@ -6,6 +6,14 @@ import tomllib
 from .custom_components import component_card
 
 
+DEFAULT_NEAR_WALL_PROFILE = "core_at_throat"
+NEAR_WALL_PROFILES = {
+    DEFAULT_NEAR_WALL_PROFILE: "Переход к ядру в сужении",
+    "layer_at_throat": "До горла, переход за горлом",
+    "layer_to_exit": "До среза сопла",
+}
+
+
 def _fields(table, path, *, numbers="", strings="", integers="", booleans="", arrays="",
             optional_strings="", optional_numbers="", optional_booleans=""):
     groups = (
@@ -135,6 +143,11 @@ def validate_config(config):
     layer = table("cooling.near_wall_layer", cooling, required=False)
     if layer is not None and layer.get("excess_component", "fuel") not in ("fuel", "oxidizer"):
         raise ValueError('В cooling.near_wall_layer.excess_component выбери "fuel" или "oxidizer".')
+    if layer is not None:
+        profile = layer.get("profile", DEFAULT_NEAR_WALL_PROFILE)
+        if not isinstance(profile, str) or profile not in NEAR_WALL_PROFILES:
+            choices = ", ".join(NEAR_WALL_PROFILES)
+            raise ValueError(f"В cooling.near_wall_layer.profile выбери одно из значений: {choices}.")
     thermal = table("cooling.thermal", cooling, required=False)
     if thermal is not None:
         _fields(thermal, "cooling.thermal", numbers="wall_conductivity_w_m_k", optional_strings="convection_model",

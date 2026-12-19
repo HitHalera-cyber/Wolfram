@@ -17,7 +17,7 @@ from tkinter import filedialog, messagebox, ttk
 
 import tomlkit
 
-from sections.config import validate_config
+from sections.config import DEFAULT_NEAR_WALL_PROFILE, NEAR_WALL_PROFILES, validate_config
 from sections.custom_components import component_card
 
 DEFAULT_CONFIG = Path(__file__).with_name("variant.toml").resolve()
@@ -157,6 +157,9 @@ FORM = (
             Field("wall_conductivity_w_m_k", "Теплопроводность стенки λ_ст, Вт/(м·К)"),
         )),
         ("Пристеночный слой", NEAR_WALL_PATH, (
+            Field("profile", "Модель пристенка", str,
+                  choices={label: key for key, label in NEAR_WALL_PROFILES.items()},
+                  default=NEAR_WALL_PROFILES[DEFAULT_NEAR_WALL_PROFILE]),
             Field("temperature_k", "Температура торможения T_0г, К"),
             Field("prandtl", "Число Прандтля Pr"),
             Field("nonisobaric_factor", "Коэффициент неизобаричности ε_неиз"),
@@ -1440,6 +1443,14 @@ def verify_packaged_app(directory):
         app.fields["cooling.flow.properties_source"][1].set(
             app.fields["cooling.flow.properties_source"][2]
         )
+        _, profile, initial_profile, widget, *_ = app.fields[f"{NEAR_WALL_PATH}.profile"]
+        if tuple(widget.cget("values")) != tuple(NEAR_WALL_PROFILES.values()):
+            raise RuntimeError("The near-wall profile selector is missing choices.")
+        for key, label in NEAR_WALL_PROFILES.items():
+            profile.set(label)
+            if table_at(app.draft(), NEAR_WALL_PATH)["profile"] != key:
+                raise RuntimeError("The near-wall profile was not saved to the draft TOML.")
+        profile.set(initial_profile)
         directive = app.fields.get("operating.use_directive_core")
         initial_directive = directive is not None and directive[1].get()
         for key, text, expected in (("geometry.cylindrical_length_m", "0,28", 0.28),

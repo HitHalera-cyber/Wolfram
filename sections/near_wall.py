@@ -6,6 +6,8 @@ from pathlib import Path
 import numpy as np
 from scipy.optimize import brentq
 
+from .config import DEFAULT_NEAR_WALL_PROFILE
+
 CHART_GAMMA = (1.10, 1.15, 1.20, 1.25)
 
 
@@ -59,13 +61,21 @@ def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity, *, w
 
     diameter_throat = 2 * min(radius for _, radius, _ in chamber.contour)
     q_factor = (nonisobaric * chamber.pressure_pa)**0.85 / (diameter_throat**0.15 * prandtl**0.58)
-    contraction_x = next(x for x, _, label in chamber.contour if label == "начало сужения")
+    profile = layer.get("profile", DEFAULT_NEAR_WALL_PROFILE)
     throat_x = min(chamber.contour, key=lambda node: node[1])[0]
+    if profile == "layer_at_throat":
+        transition_start = throat_x
+        transition_end = next(x for x, _, label in chamber.contour if label == "точка M")
+    elif profile == DEFAULT_NEAR_WALL_PROFILE:
+        transition_start = next(x for x, _, label in chamber.contour if label == "начало сужения")
+        transition_end = throat_x
     gas_factors = {}
     for row in rows:
-        # Hand over to the local core temperature through the converging section.
-        fraction = min(1.0, max(0.0, (row["x_m"] - contraction_x) / (throat_x - contraction_x)))
-        weight = fraction**2 * (3 - 2 * fraction)
+        weight = 0.0
+        if profile != "layer_to_exit":
+            fraction = (row["x_m"] - transition_start) / (transition_end - transition_start)
+            fraction = min(1.0, max(0.0, fraction))
+            weight = fraction**2 * (3 - 2 * fraction)
         local_temperature = (1 - weight) * temperature + weight * row["T_K"]
         row["near_wall_layer_T_K"] = local_temperature
         gas_factors[row["i"]] = (
@@ -89,9 +99,18 @@ def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity, *, w
         phi3 = numerator / (row["D_over_D_throat"]**0.2 * a**1.52 * b**0.18)
         return phi1, phi3
 
+    def relative_temperature(row, wall_temperature):
+        reference_temperature = (chamber.temperature_k if profile == DEFAULT_NEAR_WALL_PROFILE
+                                 else row["near_wall_layer_T_K"])
+        return wall_temperature / reference_temperature
+
     def evaluate(row, wall_temperature):
-        relative_wall_temperature = wall_temperature / chamber.temperature_k
-        b = b_curve(relative_wall_temperature) if b_curve is not None else constant_b
+        relative_wall_temperature = relative_temperature(row, wall_temperature)
+        # A hotter wall can give heat back to the gas. Use the end of the B
+        # chart for that case and retain the actual temperature in the balance.
+        b_temperature = (relative_wall_temperature if profile == DEFAULT_NEAR_WALL_PROFILE
+                         else min(relative_wall_temperature, 1.0))
+        b = b_curve(b_temperature) if b_curve is not None else constant_b
         s_factor, core_weight = gas_factors[row["i"]]
         if core_wall_cp is None or core_weight == 0:
             cp_at_wall = wall_cp(wall_temperature)
@@ -106,15 +125,15 @@ def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity, *, w
             (1 + relative_wall_temperature)**0.595 * (3 + relative_wall_temperature)**0.15
         )
         delta_temperature = row["near_wall_layer_T_K"] - wall_temperature
-        profile = 1 - row["beta"]**2
+        velocity_factor = 1 - row["beta"]**2
         if full:
             phi1, _ = profile_functions(row, relative_wall_temperature)
             integral = profile_integrals[row["i"]]
             if integral == 0:
                 # The head sample is a proxy for the first segment's singular quadrature.
                 integral = profile_integrals[rows[1]["i"]]
-            profile = phi1 / integral**0.15
-        alpha = b * profile * q_factor * s_per_kelvin / row["D_over_D_throat"]**1.82
+            velocity_factor = phi1 / integral**0.15
+        alpha = b * velocity_factor * q_factor * s_per_kelvin / row["D_over_D_throat"]**1.82
         return b, s_per_kelvin * delta_temperature, alpha, alpha * delta_temperature, cp_at_wall
 
     # Initialize the wall field using the local profile factor.
@@ -130,7 +149,7 @@ def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity, *, w
     full = True
     for _ in range(50):
         walls = [row["wall_gas_side_T_K"] for row in rows]
-        phi3 = [profile_functions(row, wall / chamber.temperature_k)[1] for row, wall in zip(rows, walls)]
+        phi3 = [profile_functions(row, relative_temperature(row, wall))[1] for row, wall in zip(rows, walls)]
         profile_integrals[rows[0]["i"]] = inlet_integral
         for index, (left, right) in enumerate(zip(rows, rows[1:])):
             dx = (right["x_m"] - left["x_m"]) / diameter_throat

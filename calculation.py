@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from Soplo_Table import DATA_DIR, TABLE_FILENAME
-from sections.config import validate_config
+from sections.config import DEFAULT_NEAR_WALL_PROFILE, NEAR_WALL_PROFILES, validate_config
 from sections.coolant_flow import select_coolant, solve_coolant
 from sections.cooling import (
     AnnularPassage, CorrugatedInsert, RectangularRibs,
@@ -320,6 +320,9 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
         method_notes.append(("Конвекция", head_note))
     elif thermal is not None and layer is not None:
         method_notes.append(("Конвекция", "Используется местная модель по формуле (4.4)."))
+    if thermal is not None and layer is not None:
+        profile = layer.get("profile", DEFAULT_NEAR_WALL_PROFILE)
+        method_notes.append(("Модель пристенка", NEAR_WALL_PROFILES[profile]))
     if rows[0].get("convection_B_extrapolated"):
         method_notes.append(("Рис. 4.4", f"Коэффициент B экстраполирован при k = {chamber.gamma:g}."))
     if radiation is not None:

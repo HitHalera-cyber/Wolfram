@@ -19,6 +19,7 @@ import numpy as np
 from PIL import Image
 from scipy.interpolate import PchipInterpolator
 
+from .config import NEAR_WALL_PROFILES
 from .cooling import coolant_paths
 from .mesh_plot import build_mesh_figure
 from .passage_plot import build_passage_figure
@@ -216,10 +217,13 @@ def _fill_inputs(tables, result, config, throat):
     _fill_table(tables[0], 1, [(v,) for v in values], (4,))
     input_rows = tables[0].findall(W + "tr")
     previous = input_rows[21]
-    for label, symbol, value in (
+    extra_inputs = [
         ("Число Прандтля пристеночного газа", "Pr", layer.get("prandtl")),
         ("Коэффициент неизобаричности", "ε", layer.get("nonisobaric_factor")),
-    ):
+    ]
+    if "profile" in layer:
+        extra_inputs.append(("Модель пристенка", "—", NEAR_WALL_PROFILES[layer["profile"]]))
+    for label, symbol, value in extra_inputs:
         row = deepcopy(input_rows[1])
         for item in row.iter():
             for attribute in tuple(item.attrib):
