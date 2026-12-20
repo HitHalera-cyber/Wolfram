@@ -140,7 +140,8 @@ def validate_config(config):
     flow = table("cooling.flow", cooling, required=False)
     if flow is not None:
         _fields(flow, "cooling.flow", numbers="roughness_mm",
-                optional_strings="component properties_source", optional_numbers="component_flow_fraction fuel_flow_fraction")
+                optional_strings="component properties_source", optional_numbers="component_flow_fraction fuel_flow_fraction",
+                optional_booleans="extrapolate_kerosene")
         if passage_type != "annular":
             _fields(flow, "cooling.flow", numbers="rib_conductivity_w_m_k")
         table("cooling.flow.properties", flow, required=False)

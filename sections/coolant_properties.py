@@ -5,6 +5,7 @@ The first five liquids use temperature tables with no pressure coordinate.
 """
 
 import csv
+import math
 from collections import defaultdict
 from functools import lru_cache
 from pathlib import Path
@@ -49,9 +50,20 @@ def _load_tables():
     return tables
 
 
-def appendix_properties(name, temperature_k, pressure_pa):
+def appendix_properties(name, temperature_k, pressure_pa, *, extrapolate_kerosene=False):
     table = _load_tables()[name]
     coordinates = (temperature_k, pressure_pa)[:len(table.grid)]
+    # Appendix A's kerosene table is one-dimensional. Extend only its upper
+    # temperature end, using the last measured interval; all other source
+    # ranges (including pressure) remain strict. This is diagnostic only.
+    temperatures = table.grid[0]
+    if (extrapolate_kerosene and name == "Kerosene" and len(table.grid) == 1
+            and temperatures[-1] < temperature_k <= CRITICAL_TEMPERATURE_K[name]):
+        weight = (temperature_k - temperatures[-1]) / (temperatures[-1] - temperatures[-2])
+        values = table.values[-1] + weight * (table.values[-1] - table.values[-2])
+        if not all(math.isfinite(value) and value > 0 for value in values):
+            raise ValueError(f"{name}: экстраполяция при T={temperature_k:.2f} К дала недопустимые свойства.")
+        return dict(zip(PROPERTY_KEYS, map(float, values)))
     try:
         values = table([coordinates])[0]
     except ValueError as error:
@@ -69,6 +81,9 @@ def appendix_minimum_pressure(name):
     return float(axes[1][0]) if len(axes) == 2 else None
 
 
-def appendix_temperature_range(name):
+def appendix_temperature_range(name, *, extrapolate_kerosene=False):
     temperatures = _load_tables()[name].grid[0]
-    return float(temperatures[0]), float(temperatures[-1])
+    high = float(temperatures[-1])
+    if extrapolate_kerosene and name == "Kerosene":
+        high = max(high, CRITICAL_TEMPERATURE_K[name])
+    return float(temperatures[0]), high

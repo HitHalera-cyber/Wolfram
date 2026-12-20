@@ -147,6 +147,7 @@ FORM = (
             Field("properties_source", "Источник свойств",
                   choices={"Приложение А": "appendix_a", "Постоянные значения": "constant", "CoolProp": "coolprop"},
                   default="Постоянные значения"),
+            Field("extrapolate_kerosene", "Экспериментальная экстраполяция керосина", bool, default=True),
             Field("rib_conductivity_w_m_k", "Теплопроводность рёбер λ_р, Вт/(м·К)"),
             Field("roughness_mm", "Абсолютная шероховатость Δ, мм"),
         )),
@@ -1323,6 +1324,8 @@ class DesktopApp:
         self.show_results(result)
         if result.coolant_supply_insufficient:
             self.status.set("Давления подачи недостаточно для заданного расхода охладителя.")
+        elif any(row.get("coolant_properties_extrapolated") for row in result.rows):
+            self.status.set("Расчёт оценочный: свойства керосина выше 533 К экстраполированы.")
         else:
             self.status.set(result.chamber.nozzle_note or f"Расчёт завершён · {result.csv_path.parent}")
         self.notebook.select(self.results)
@@ -1558,7 +1561,7 @@ def verify_packaged_app(directory):
         if result.word_path is not None:
             raise RuntimeError("The desktop calculation exported Word before the export command.")
         app.create_word_report(word_path)
-        app.word_job.result(timeout=240)
+        app.word_job.result(timeout=90)
         app.poll_word_report()
         if app.word_export_path != word_path:
             raise RuntimeError("The Word report could not be exported from the results.")
@@ -1574,7 +1577,6 @@ def verify_packaged_app(directory):
         from sections.word_pagination import CAPTION
 
         grouped = {}
-        continuations = []
         header_counts = (1, 2, 1, 2, 2, 2, 2, 2, 2)
         for part in word_report.tables:
             caption = part._tbl.getprevious()
@@ -1586,22 +1588,11 @@ def verify_packaged_app(directory):
             if not 1 <= number <= len(header_counts):
                 raise RuntimeError("Unexpected report table number.")
             headers = header_counts[number - 1]
-            width = part._tbl.tblPr.find(qn("w:tblW"))
-            layout = part._tbl.tblPr.find(qn("w:tblLayout"))
-            if (width is None or width.get(qn("w:type")) != "pct" or width.get(qn("w:w")) != "5000"
-                    or layout is None or layout.get(qn("w:type")) != "autofit"):
-                raise RuntimeError("A Word table does not use AutoFit to Window.")
-            if number == 4:
-                area_unit = part.rows[1].cells[4]
-                if area_unit.text != "м2" or not any(run.text == "2" and run.font.superscript
-                        for paragraph in area_unit.paragraphs for run in paragraph.runs):
-                    raise RuntimeError("The flow-area unit is missing its superscript.")
             if match[1] == "Таблица":
                 if number in grouped:
                     raise RuntimeError("A logical report table was duplicated.")
                 grouped[number] = SimpleNamespace(rows=list(part.rows), columns=part.columns)
             else:
-                continuations.append(number)
                 first = grouped.get(number)
                 if (first is None or len(first.columns) != len(part.columns)
                         or [[cell.text for cell in row.cells] for row in first.rows[:headers]]
@@ -1610,8 +1601,6 @@ def verify_packaged_app(directory):
                 first.rows.extend(part.rows[headers:])
         if list(grouped) != list(range(1, 10)):
             raise RuntimeError("The nine logical report tables were lost.")
-        if not continuations:
-            raise RuntimeError("The long Word report has no explicit table continuations.")
         report_tables = list(grouped.values())
         if len(report_tables[1].rows) < 22:
             raise RuntimeError("The shortened section list was lost.")

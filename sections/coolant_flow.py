@@ -144,15 +144,20 @@ def solve_coolant(rows, passage, properties, settings, mass_flow, name, inlet, s
     inlet_state = inlet["temperature_k"], inlet["pressure_pa"]
     states = [inlet_state] * len(rows)
     use_coolprop = settings.get("properties_source") == "coolprop"
+    extrapolate_kerosene = (not use_coolprop and coolant == "Kerosene"
+                            and settings.get("extrapolate_kerosene", True))
+    table_temperature_range = None
     if use_coolprop:
         properties_at, temperature_range = coolprop_properties(COOLPROP_FLUIDS[coolant])
         minimum_pressure = None
     else:
         def properties_at(temperature, pressure):
-            return appendix_properties(coolant, temperature, pressure)
+            return appendix_properties(coolant, temperature, pressure,
+                                       extrapolate_kerosene=extrapolate_kerosene)
 
         minimum_pressure = appendix_minimum_pressure(coolant)
-        temperature_range = appendix_temperature_range(coolant)
+        table_temperature_range = appendix_temperature_range(coolant)
+        temperature_range = appendix_temperature_range(coolant, extrapolate_kerosene=extrapolate_kerosene)
     inlet_cp = properties_at(*inlet_state)["specific_heat_j_kg_k"]
     min_temperature, max_temperature = temperature_range
     outlet_index = len(rows) - 1 if rows[0]["coolant_flow_order"] == 1 else 0
@@ -198,29 +203,39 @@ def solve_coolant(rows, passage, properties, settings, mass_flow, name, inlet, s
             if all(abs(t - new_t) < 0.01 and abs(p - new_p) < 100
                    for (t, p), (new_t, new_p) in zip(states, lookup_states)):
                 if outside_temperature:
-                    raise _coolant_temperature_error(name, rows, temperature_range, temperature_limit_k, use_coolprop)
+                    raise _coolant_temperature_error(name, rows, temperature_range, temperature_limit_k,
+                                                     use_coolprop, extrapolate_kerosene)
                 for row, old, new in zip(rows, previous_cp, cp):
                     row["coolant_segment_cp_change_percent"] = 100 * abs(old - new) / new
                 rows[-1]["coolant_segment_cp_change_percent"] = ""
+                # Mark only the converged state, not provisional overshoots.
+                if extrapolate_kerosene:
+                    for row in rows:
+                        row["coolant_properties_extrapolated"] = row.get("coolant_T_K", inlet_state[0]) > table_temperature_range[1]
                 return loss, thermal
         states, previous_cp = lookup_states, cp
     if below_table:
         raise _coolant_pressure_error(name, rows, inlet_state[1], minimum_pressure)
     if outside_temperature:
-        raise _coolant_temperature_error(name, rows, temperature_range, temperature_limit_k, use_coolprop)
+        raise _coolant_temperature_error(name, rows, temperature_range, temperature_limit_k,
+                                         use_coolprop, extrapolate_kerosene)
     raise ValueError(f"{name}: уточнение свойств охладителя по тракту не сошлось.")
 
 
-def _coolant_temperature_error(name, rows, temperature_range, temperature_limit_k, use_coolprop=False):
+def _coolant_temperature_error(name, rows, temperature_range, temperature_limit_k, use_coolprop=False,
+                               extrapolate_kerosene=False):
     flow = rows if rows[0]["coolant_flow_order"] == 1 else rows[::-1]
     low, high = temperature_range
     first = next(row for row in flow if not low <= row["coolant_T_K"] <= high)
-    source = "CoolProp" if use_coolprop else "приложения А"
+    source = ("CoolProp" if use_coolprop else "экспериментальной модели керосина"
+              if extrapolate_kerosene else "приложения А")
     message = (
         f"Расчётная температура {name} выходит за диапазон {source} ({low:g}–{high:g} К). "
         f"В сечении № {first['i']} (x={first['x_m']:.3f} м) расчёт дал "
         f"{first['coolant_T_K']:.2f} К."
     )
+    if extrapolate_kerosene and first["coolant_T_K"] > high:
+        message += " Экстраполяция за критическую температуру не допускается; нужны проверенные свойства."
     if temperature_limit_k is not None and low <= temperature_limit_k <= high:
         exceeded = next((row for row in flow if row["coolant_T_K"] > temperature_limit_k), None)
         if exceeded is not None:

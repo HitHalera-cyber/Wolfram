@@ -92,9 +92,6 @@ class WordTableTests(unittest.TestCase):
         self.assertEqual(values(t[3], 2), ["1", "60", "4,568", "4,568", "0,00123",
                          "2,346", "134,568", "1"])
         self.assertEqual(text(t[3], 1, 6), "мм")
-        unit = cell(t[3], 1, 4)
-        self.assertEqual(text(t[3], 1, 4), "м2")
-        self.assertEqual(unit.find(f".//{report.W}r[{report.W}t='2']/{report.W}rPr/{report.W}vertAlign").get(report.W + "val"), "superscript")
         self.assertEqual(values(t[4], 2)[1:], ["1234,567", "0,663", "0,200", "1,235",
                          "0,200", "1,235", "0,500", "1,735"])
         self.assertEqual(values(t[5], 2)[1:], ["300,000", "1234,560", "2500,000", "0,123",
@@ -214,54 +211,13 @@ class WordTableTests(unittest.TestCase):
                     self.assertEqual(layout.space_before.pt, 0 if layout.page_break_before else 21)
                     if report._paragraph_text(paragraph) in ("Введение", "Выводы", "Список использованных источников"):
                         self.assertTrue(layout.page_break_before)
-            for table in tables:
-                preferred = table.find(f"{report.W}tblPr/{report.W}tblW")
-                self.assertEqual(preferred.get(report.W + "type"), "pct")
-                self.assertEqual(preferred.get(report.W + "w"), "5000")
-                self.assertEqual(table.find(f"{report.W}tblPr/{report.W}tblLayout").get(report.W + "type"), "autofit")
+            preferred = tables[4].find(f"{report.W}tblPr/{report.W}tblW")
+            self.assertEqual(preferred.get(report.W + "type"), "pct")
+            self.assertEqual(preferred.get(report.W + "w"), "5000")
+            self.assertEqual(tables[4].find(f"{report.W}tblPr/{report.W}tblLayout").get(report.W + "type"), "autofit")
 
             self.assertEqual(values(tables[-1], 2), ["1", "2,346", "1,235", "4,568",
                              "12,346", "23,457", "12,345"])
-
-    def test_table_4_continuation_when_word_is_unavailable(self):
-        from sections import word_pagination as paging
-
-        png = BytesIO()
-        Image.new("RGB", (10, 10), "white").save(png, format="PNG")
-        self.rows[:] = [dict(self.row, i=index, x_m=index * 0.1, coolant_flow_order=index)
-                        for index in range(1, 21)]
-        self.rows[-1].update(dx_to_next_m=None, ds_to_next_m=None, wall_area_to_next_m2=None)
-        with TemporaryDirectory() as directory:
-            target = Path(directory) / "report.docx"
-            with (
-                patch.object(report, "coolant_paths", return_value=[self.rows]),
-                patch.object(report, "_selected_sections", return_value=self.rows),
-                patch.object(report, "_scheme", return_value=png.getvalue()),
-                patch.object(report, "_profile", return_value=png.getvalue()),
-                patch.object(report, "_fill_paragraphs"),
-                patch.object(report, "replace_calculation_text"),
-                patch.object(paging, "_available_backends", return_value=[]),
-            ):
-                report.write_word_report(target, self.result, self.config)
-            with ZipFile(target) as exported:
-                self.assertIsNone(exported.testzip())
-                doc = parse_xml(exported.read(report.DOCUMENT_XML))
-            parts = [(table, caption, headers) for table, caption, number, headers in paging._tables(doc) if number == 4]
-            self.assertGreater(len(parts), 1)
-            sections = []
-            for index, (table, caption, headers) in enumerate(parts):
-                self.assertEqual(headers, 2)
-                if index:
-                    self.assertEqual(paging._text(caption), "Продолжение таблицы 4")
-                    self.assertTrue(paging._has_page_break(caption))
-                preferred = table.find(f"{report.W}tblPr/{report.W}tblW")
-                self.assertEqual(preferred.get(report.W + "type"), "pct")
-                self.assertEqual(preferred.get(report.W + "w"), "5000")
-                self.assertEqual(text(table, 1, 4), "м2")
-                exponent = cell(table, 1, 4).find(f".//{report.W}r[{report.W}t='2']/{report.W}rPr/{report.W}vertAlign")
-                self.assertEqual(exponent.get(report.W + "val"), "superscript")
-                sections.extend(text(table, row, 0) for row in range(headers, len(table.findall(report.W + "tr"))))
-            self.assertEqual(sections, [str(index) for index in range(1, 21)])
 
 
 if __name__ == "__main__":

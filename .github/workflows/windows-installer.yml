@@ -35,6 +35,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Check Python syntax
         run: python -m py_compile desktop.py horizon_ui.py packaging/wolfram.spec
+      - name: Test experimental coolant properties
+        run: python -m unittest discover -s tests -p test_kerosene_extrapolation.py -v
       - name: Package Q.cold
         run: python -m PyInstaller --noconfirm --clean packaging/wolfram.spec
       - name: Build installer

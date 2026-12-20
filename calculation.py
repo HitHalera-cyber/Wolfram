@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 from Soplo_Table import DATA_DIR, TABLE_FILENAME
 from sections.config import DEFAULT_NEAR_WALL_PROFILE, NEAR_WALL_PROFILES, validate_config
 from sections.coolant_flow import select_coolant, solve_coolant
+from sections.coolant_properties import appendix_temperature_range
 from sections.film import FilmResult, apply_grd_film, apply_liquid_film, insert_film_station, uses_grd_film
 from sections.cooling import (
     AnnularPassage, CorrugatedInsert, RectangularRibs,
@@ -275,11 +276,27 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
     if thermal is not None and coolant_limit is None and not custom_coolant:
         critical_check = check_outlet_critical_temperature(rows)
         checks.append(critical_check)
+    extrapolated = [row for path in coolant_paths(rows) for row in path
+                    if row.get("coolant_properties_extrapolated")] if coolant_result is not None else []
+    extrapolation_note = None
+    if extrapolated:
+        low, high = appendix_temperature_range("Kerosene")
+        hottest = max(extrapolated, key=lambda row: row["coolant_T_K"])
+        checks.append(LimitCheck("Граница табличных свойств керосина", "К", hottest["coolant_T_K"],
+                                 high, hottest, extrapolated[0]))
+        extrapolation_note = (
+            f"Диапазон исходных данных: {low:g}–{high:g} К. В {len(extrapolated)} сечениях "
+            f"(до {hottest['coolant_T_K']:.2f} К) свойства получены линейной экстраполяцией "
+            "по двум последним строкам приложения А. Результат оценочный, не подтверждает "
+            "работоспособность или безопасность; нужны проверенные свойства для этих температур."
+        )
     method_notes = [
         ("Газовый тракт", "Равновесный расчёт RocketCEA по сечениям с местным k."
          if chamber.section_flow is not None else "Изоэнтропическая модель с заданным постоянным k."),
         ("Гидравлика", "§5.2 учитывает трение. Предел табл. 5.1 относится к давлению в камере."),
     ]
+    if extrapolation_note:
+        method_notes.append(("Экстраполяция свойств керосина", extrapolation_note))
     if chamber.nozzle_note:
         method_notes.append(("Профиль сопла", chamber.nozzle_note))
     if custom_coolant and thermal is not None and coolant_limit is None:
