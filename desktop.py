@@ -1569,16 +1569,24 @@ def verify_packaged_app(directory):
         if any("{{" in paragraph.text for paragraph in word_report.paragraphs):
             raise RuntimeError("The Word report contains an unfilled template field.")
         report_tables = word_report.tables
-        if len(report_tables) != 10 or len(report_tables[1].rows) < 22:
-            raise RuntimeError("The original Word tables or shortened section list were lost.")
-        continuation = report_tables.pop(6)
+        if len(report_tables) != 9 or len(report_tables[1].rows) < 22:
+            raise RuntimeError("The nine Word tables or shortened section list were lost.")
         coolant = report_tables[5]
-        if (len(coolant.columns) != 6 or len(continuation.columns) != 6
+        if (len(coolant.columns) != 11
+                or any(len(row.cells) != 11 for row in coolant.rows)
                 or [row.cells[0].text for row in coolant.rows[2:]]
-                != [row.cells[0].text for row in continuation.rows[2:]]):
-            raise RuntimeError("The coolant table parts do not match.")
+                != [row.cells[0].text for row in report_tables[1].rows[2:]]):
+            raise RuntimeError("The unified coolant table is missing columns or sections.")
         titles = {paragraph.text.strip(): paragraph for paragraph in word_report.paragraphs}
-        if "Индексы" in titles or not titles["Выводы"].paragraph_format.page_break_before:
+        from docx.text.paragraph import Paragraph
+
+        conclusion = titles["Выводы"]
+        separator = conclusion._p.getprevious()
+        if ("Индексы" in titles or "Продолжение таблицы 6" in titles
+                or separator is None or separator.tag != qn("w:p")
+                or Paragraph(separator, None).text.strip()
+                or not Paragraph(separator, None).paragraph_format.page_break_before
+                or conclusion.paragraph_format.page_break_before):
             raise RuntimeError("The report indices or conclusion layout is incorrect.")
         if any(row.cells[2].text in ("", "—") for row in report_tables[4].rows[2:]):
             raise RuntimeError("Table 5 is missing reduced gas velocity.")
