@@ -1,4 +1,4 @@
-"""Populate the original Word report in place, retaining its layout and MathType objects."""
+"""Populate the original Word report in place, retaining its layout and tables."""
 
 from copy import deepcopy
 from io import BytesIO
@@ -19,10 +19,11 @@ import numpy as np
 from PIL import Image
 from scipy.interpolate import PchipInterpolator
 
-from .config import NEAR_WALL_PROFILES
+from .config import DEFAULT_NEAR_WALL_PROFILE, NEAR_WALL_PROFILES
 from .cooling import coolant_paths
 from .mesh_plot import build_mesh_figure
 from .passage_plot import build_passage_figure
+from .word_calculation import MATH, replace_calculation_text
 from .word_contents import DOCUMENT_XML, STYLES_XML, W, format_contents_styles, rebuild_contents
 
 
@@ -115,15 +116,19 @@ def _fill_section_tables(tables, result, config, selected, throat, paths):
     # The report defines beta = lambda * sqrt((k - 1) / (k + 1)).
     gamma = result.chamber.gamma
     lambda_scale = ((gamma + 1) / (gamma - 1))**0.5
+    layer = config.get("cooling", {}).get("near_wall_layer", {})
+    uses_core_reference = layer.get("profile", DEFAULT_NEAR_WALL_PROFILE) == DEFAULT_NEAR_WALL_PROFILE
+    core_temperature = result.chamber.temperature_k
     _fill_table(tables[4], 2, [
         (r["i"], r["x_m"], r["beta"] * lambda_scale, r["beta"], r.get("convection_S"),
-         _scale(r.get("wall_gas_side_T_K"), 1 / result.chamber.temperature_k),
+         _scale(r.get("wall_gas_side_T_K"), 1 / (
+             core_temperature if uses_core_reference else r.get("near_wall_layer_T_K", core_temperature))),
          r.get("convective_heat_flux_W_m2"), r.get("radiative_heat_flux_W_m2"),
          r.get("total_heat_flux_W_m2", r.get("convective_heat_flux_W_m2")))
         for r in selected
     ])
     _fill_table(tables[5], 2, [
-        (r["i"], r.get("coolant_T_K"), _scale(r.get("coolant_segment_cp_change_percent"), 1e4),
+        (r["i"], r.get("coolant_T_K"), r.get("coolant_segment_cp_change_percent"),
          r.get("coolant_cp_j_kg_k"), r.get("coolant_conductivity_w_m_k"),
          _scale(r.get("coolant_viscosity_pa_s"), 1e6), r.get("coolant_cooling_capacity"),
          r.get("coolant_speed_m_s"), _scale(r.get("coolant_alpha_W_m2_K"), 1e-3),
@@ -336,56 +341,15 @@ def _fill_paragraphs(body, result, config, throat):
             node.text = ""
     for position, title in (
         (300, "Температура пристеночного газа и огневой стенки"),
-        (304, ""),
         (310, "Итоговый расчёт температуры огневой стенки"),
-        (314, "Результаты приведены в таблице"),
     ):
         texts = body[position].iter(W + "t")
         next(texts).text = title
-        if position in (300, 310):
-            for text in texts:
-                text.text = ""
+        for text in texts:
+            text.text = ""
     next(n for n in body[306].iter(W + "t") if n.text and n.text.startswith(" – ")).text = (
         " — Температура огневой стенки и пристеночного газа"
     )
-
-
-def _add_equation_results(body, row, paths):
-    results = {
-        116: ("D/Dкр", row["D_over_D_throat"], ""),
-        118: ("F", row["F_m2"], "м²"),
-        120: ("F/Fкр", row["F_over_F_throat"], ""),
-        122: ("Δx", row["dx_to_next_m"], "м"),
-        125: ("ΔS", row["wall_area_to_next_m2"], "м²"),
-        139: ("D₀,₅h", row.get("coolant_mean_D_m"), "м"),
-        184: ("β", row["beta"], ""),
-        195: ("S", row.get("convection_S"), ""),
-        198: ("q конвекции", _scale(row.get("convective_heat_flux_W_m2"), 1e-6), "МВт/м²"),
-        303: ("T огневой стенки из теплового баланса", row.get("wall_gas_side_T_K"), "К"),
-        319: ("T стенки со стороны охладителя", row.get("wall_coolant_side_T_K"), "К"),
-    }
-    for position, (label, value, units) in reversed(results.items()):
-        if value in ("", None):
-            continue
-        equation = Paragraph(body[position], None)
-        equation.paragraph_format.keep_with_next = True
-        answer = OxmlElement("w:p")
-        equation._p.addnext(answer)
-        amount = f"{_value(value)} {units}".strip()
-        Paragraph(answer, None).add_run(
-            f"Сечение {row['i']}. {label} = {amount}."
-        )
-    if paths:
-        # Match the inlet-pressure equation by its order after the last table.
-        last_table = body.findall(W + "tbl")[-1]
-        equation = next(p for p in last_table.itersiblings(W + "p") if p.find(".//" + W + "object") is not None)
-        answers = ", ".join(
-            f"{path[0].get('coolant_circuit', 'Вход')} — {_value(path[0]['coolant_pressure_pa'] / 1e6)} МПа"
-            for path in paths
-        )
-        answer = OxmlElement("w:p")
-        equation.addnext(answer)
-        Paragraph(answer, None).add_run(f"Давление на входе. {answers}.")
 
 
 def _format_body(body):
@@ -400,6 +364,8 @@ def _format_body(body):
         ) else None
         is_caption = style == "a5" and text.startswith("Рисунок ")
         is_figure = element.find(".//" + W + "drawing") is not None
+        if element.find(MATH + "oMath") is not None:
+            continue
         is_equation = element.find(".//" + W + "object") is not None
         if not (text or is_figure or is_equation or style) and all(
             child.tag == W + "pPr" or (
@@ -446,7 +412,7 @@ def _format_table_rows(tables):
 def _split_coolant_table(table):
     continuation = deepcopy(table)
     headers = (
-        (("№ сеч.", "—"), ("Tохл", "К"), ("Δcₚ", "10⁻⁴ %"), ("cₚ,охл", "Дж/(кг·К)"),
+        (("№ сеч.", "—"), ("Tохл", "К"), ("Δcₚ", "%"), ("cₚ,охл", "Дж/(кг·К)"),
          ("λохл", "Вт/(м·К)"), ("μохл", "мкПа·с")),
         (("№ сеч.", "—"), None, ("uохл", "м/с"), ("αохл", "кВт/(м²·К)"),
          ("E", "—"), ("ηₚ", "—")),
@@ -611,7 +577,7 @@ def write_word_report(path, result, config):
             _fill_paragraphs(body, result, config, throat)
             unused_notes = [body[96], body[309]]
             first_section_caption = body[129]
-            _add_equation_results(body, rows[0], paths)
+            replace_calculation_text(body, result, config)
             note = OxmlElement("w:p")
             first_section_caption.addprevious(note)
             Paragraph(note, None).add_run(

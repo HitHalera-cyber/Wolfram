@@ -101,7 +101,7 @@ jobs:
         run: |
           apt_sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
           sudo apt-get "${apt_sources[@]}" update
-          sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends libreoffice-writer poppler-utils fonts-crosextra-carlito fonts-liberation python3-lxml
+          sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends libreoffice-writer libreoffice-math poppler-utils fonts-crosextra-carlito fonts-liberation python3-lxml
       - name: Fill Word preview page numbers
         run: /usr/bin/python3 packaging/cache_word_pages.py word-example/cooling_report.docx
       - uses: actions/upload-artifact@v4

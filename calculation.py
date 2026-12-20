@@ -350,6 +350,8 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
                              f"Доля пристенка {film.layer_percent:g}%, K = {film.mixing_coefficient:g}, "
                              f"толщина слоя {film.layer_thickness_m * 1000:g} мм, O/F после перемешивания "
                              f"{film.mixed_ratio:.4f}. {film.summary()}"))
+        if film.property_temperature_note:
+            method_notes.append(("Свойства плёнки по приложению А", film.property_temperature_note))
         if not 0.5 <= film.propellant_percent <= 2:
             method_notes.append(("Расход завесы",
                                  "Вариант вне рекомендуемого в §4.3 диапазона 0,5–2% общего расхода."))

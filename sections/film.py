@@ -36,6 +36,7 @@ class FilmResult:
     mixing_coefficient: float | None = None
     layer_thickness_m: float | None = None
     mixed_ratio: float | None = None
+    property_temperature_note: str = ""
 
     def summary(self):
         return (f"{self.mass_flow_kg_s:.2f} кг/с на завесу "
@@ -156,7 +157,7 @@ def _gas_mixing(rows, injection, liquid_length, layer, operating, chamber, film_
 
 
 def apply_grd_film(rows, layer, coolant_flow, coolant_name, operating, chamber, limits):
-    from .coolant_properties import appendix_properties
+    from .coolant_properties import appendix_properties, appendix_temperature_range
 
     if coolant_name.strip().casefold() != "kerosene" or coolant_name in operating.get("custom_components", {}):
         raise ValueError("Завеса по GRD сейчас использует свойства керосина Т-1 из приложения А.5.")
@@ -171,9 +172,14 @@ def apply_grd_film(rows, layer, coolant_flow, coolant_name, operating, chamber, 
     destruction_temperature, latent_heat = _kerosene_destruction(injection["p_Pa"])
     mean_temperature = (initial_temperature + destruction_temperature) / 2
     pressure = injection["coolant_pressure_pa"]
+    _, max_table_temperature = appendix_temperature_range("Kerosene")
     try:
-        cp = appendix_properties("Kerosene", mean_temperature, pressure)["specific_heat_j_kg_k"]
-        viscosity = appendix_properties("Kerosene", initial_temperature, pressure)["viscosity_pa_s"]
+        cp = appendix_properties(
+            "Kerosene", min(mean_temperature, max_table_temperature), pressure,
+        )["specific_heat_j_kg_k"]
+        viscosity = appendix_properties(
+            "Kerosene", min(initial_temperature, max_table_temperature), pressure,
+        )["viscosity_pa_s"]
     except ValueError as error:
         raise ValueError(f"Свойства плёнки по GRD · {error}") from error
     perimeter = math.pi * injection["D_m"]
@@ -192,8 +198,20 @@ def apply_grd_film(rows, layer, coolant_flow, coolant_name, operating, chamber, 
             remaining if row["coolant_flow_order"] >= injection["coolant_flow_order"] else coolant_flow
         )
     states, mixing = _gas_mixing(rows, injection, length, layer, operating, chamber, film_flow)
+    capped_properties = [
+        f"{label} при {format(temperature, '.2f').replace('.', ',')} К"
+        for label, temperature in (("теплоёмкости", mean_temperature), ("вязкости", initial_temperature))
+        if temperature > max_table_temperature
+    ]
+    property_temperature_note = ""
+    if capped_properties:
+        property_temperature_note = (
+            f"Для {' и '.join(capped_properties)} взяты значения из верхней точки "
+            f"приложения А ({max_table_temperature:g} К)."
+        )
     result = FilmResult(film_flow, layer["film_propellant_percent"], 100 * film_flow / coolant_flow,
-                        remaining, injection["i"], injection["x_m"], length, stability, reynolds, *mixing)
+                        remaining, injection["i"], injection["x_m"], length, stability, reynolds, *mixing,
+                        property_temperature_note=property_temperature_note)
     return result, states
 
 
