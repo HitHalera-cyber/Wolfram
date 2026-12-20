@@ -125,9 +125,10 @@ class WordTableTests(unittest.TestCase):
         table = self.tables[5]
         self.assertEqual(text(table, 2, 2), "—")
         header_paragraph = cell(table, 1, 3).find(report.W + "p")
-        header_before = report.etree.tostring(header_paragraph)
         report._format_table_rows(self.tables)
-        self.assertEqual(report.etree.tostring(header_paragraph), header_before)
+        self.assertEqual(header_paragraph.find(f"{report.W}pPr/{report.W}rPr/{report.W}sz").get(report.W + "val"), "24")
+        for run in header_paragraph.iter(report.W + "r"):
+            self.assertEqual(run.find(f"{report.W}rPr/{report.W}sz").get(report.W + "val"), "24")
 
     def test_exported_docx_preserves_table_values(self):
         png = BytesIO()
@@ -142,6 +143,7 @@ class WordTableTests(unittest.TestCase):
                 patch.object(report, "_profile", return_value=png.getvalue()),
                 patch.object(report, "_fill_paragraphs"),
                 patch.object(report, "replace_calculation_text"),
+                patch.object(report, "paginate_word_report", return_value=False),
             ):
                 report.write_word_report(target, self.result, self.config)
             with ZipFile(target) as exported:
@@ -156,10 +158,10 @@ class WordTableTests(unittest.TestCase):
             self.assertEqual(text(tables[5], 2, 7), "10,000")
             self.assertNotIn("Продолжение таблицы 6", report._paragraph_text(doc))
             for table, header_count in zip(tables, (1, 2, 1, 2, 2, 2, 2, 2, 2), strict=True):
-                for row in table.findall(report.W + "tr")[header_count:]:
+                for row in table.findall(report.W + "tr"):
                     for paragraph in row.iter(report.W + "p"):
                         self.assertEqual(paragraph.find(f"{report.W}pPr/{report.W}rPr/{report.W}sz").get(report.W + "val"), "24")
-                        for run in paragraph.iter(report.W + "r"):
+                        for run in list(paragraph.iter(report.W + "r")) + list(paragraph.iter(report.MATH + "r")):
                             for tag in ("sz", "szCs"):
                                 self.assertEqual(run.find(f"{report.W}rPr/{report.W}{tag}").get(report.W + "val"), "24")
             for column, subscript in ((1, "охл"), (3, "p,охл"), (4, "охл"), (5, "охл"),
@@ -183,21 +185,36 @@ class WordTableTests(unittest.TestCase):
                 self.assertEqual(report._paragraph_text(node), "")
                 self.assertIsNone(node.find(".//" + report.W + "drawing"))
                 self.assertIsNone(node.find(".//" + report.W + "br"))
+            def assert_gap_or_heading(node):
+                style = node.find(f"{report.W}pPr/{report.W}pStyle") if node is not None else None
+                if style is not None and style.get(report.W + "val") in report.HEADING_LEVELS:
+                    # Heading space replaces a literal blank so a heading at
+                    # the top of a page cannot carry that blank onto the page.
+                    return
+                assert_blank(node)
             for table in tables:
                 caption = table.getprevious()
                 self.assertTrue(report._paragraph_text(caption).startswith("Таблица "))
+                self.assertEqual(caption.find(f"{report.W}pPr/{report.W}jc").get(report.W + "val"), "left")
                 assert_blank(caption.getprevious())
-                assert_blank(table.getnext())
+                assert_gap_or_heading(table.getnext())
             for paragraph in body.findall(report.W + "p"):
                 if paragraph.find(".//" + report.W + "drawing") is not None:
                     caption = paragraph.getnext()
                     self.assertTrue(report._paragraph_text(caption).startswith("Рисунок "))
                     assert_blank(paragraph.getprevious())
-                    assert_blank(caption.getnext())
+                    assert_gap_or_heading(caption.getnext())
                 style = paragraph.find(f"{report.W}pPr/{report.W}pStyle")
                 if style is not None and style.get(report.W + "val") in report.HEADING_LEVELS:
-                    assert_blank(paragraph.getprevious())
-                    self.assertIsNone(paragraph.getprevious().find(f"{report.W}pPr/{report.W}pStyle"))
+                    self.assertFalse(report._is_empty_line(paragraph.getprevious()))
+                    layout = report.Paragraph(paragraph, None).paragraph_format
+                    self.assertEqual(layout.space_before.pt, 0 if layout.page_break_before else 21)
+                    if report._paragraph_text(paragraph) in ("Введение", "Выводы", "Список использованных источников"):
+                        self.assertTrue(layout.page_break_before)
+            preferred = tables[4].find(f"{report.W}tblPr/{report.W}tblW")
+            self.assertEqual(preferred.get(report.W + "type"), "pct")
+            self.assertEqual(preferred.get(report.W + "w"), "5000")
+            self.assertEqual(tables[4].find(f"{report.W}tblPr/{report.W}tblLayout").get(report.W + "type"), "autofit")
 
             self.assertEqual(values(tables[-1], 2), ["1", "2,346", "1,235", "4,568",
                              "12,346", "23,457", "12,345"])
@@ -205,4 +222,5 @@ class WordTableTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
 

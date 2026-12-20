@@ -27,6 +27,7 @@ from .passage_plot import build_passage_figure
 from .word_calculation import MATH, _math, _math_run, replace_calculation_text
 from .word_contents import (DOCUMENT_XML, HEADING_LEVELS, STYLES_XML, W,
                             format_contents_styles, rebuild_contents)
+from .word_pagination import paginate_word_report
 
 
 TEMPLATE = Path(__file__).with_name("word_template.docx")
@@ -497,6 +498,13 @@ def _set_font_size(paragraph, size):
         properties = OxmlElement("w:rPr")
         ppr.insert_element_before(properties, "w:sectPr", "w:pPrChange")
     run_properties = [properties, *(run.get_or_add_rPr() for run in paragraph.iter(W + "r"))]
+    for run in paragraph.iter(MATH + "r"):
+        # Word equations carry their own text-run properties.
+        math_properties = run.find(W + "rPr")
+        if math_properties is None:
+            math_properties = OxmlElement("w:rPr")
+            run.insert(1 if run.find(MATH + "rPr") is not None else 0, math_properties)
+        run_properties.append(math_properties)
     for properties in run_properties:
         for tag in ("sz", "szCs"):
             element = properties.find(W + tag)
@@ -518,9 +526,11 @@ def _format_table_rows(tables):
             properties.insert_element_before(OxmlElement("w:cantSplit"), "w:trHeight", "w:tblHeader", "w:trPrChange")
             if index < header_count:
                 properties.insert_element_before(OxmlElement("w:tblHeader"), "w:trPrChange")
-            else:
-                for paragraph in row.iter(W + "p"):
-                    _set_font_size(paragraph, 12)
+            for paragraph in row.iter(W + "p"):
+                _set_font_size(paragraph, 12)
+                if index < header_count:
+                    # Keep captions and both header rows with the first data row.
+                    Paragraph(paragraph, None).paragraph_format.keep_with_next = True
 
 
 def _paragraph_text(paragraph):
@@ -561,12 +571,6 @@ def _empty_line(anchor, *, before):
     layout.space_before = layout.space_after = Pt(0)
     layout.left_indent = layout.right_indent = layout.first_line_indent = Pt(0)
     layout.keep_with_next = before
-    if before and anchor.tag == W + "p":
-        anchor_layout = Paragraph(anchor, None).paragraph_format
-        if anchor_layout.page_break_before:
-            # The blank line must be on the new page together with the heading.
-            layout.page_break_before = True
-            anchor_layout.page_break_before = False
 
 
 def _remove_empty_between(anchor, *, before):
@@ -587,7 +591,11 @@ def _format_block_spacing(body):
                 previous = previous.getprevious()
             if previous is not None and previous.tag == W + "p" and _paragraph_text(previous).startswith("Таблица "):
                 caption = _remove_empty_between(element, before=True)
-                Paragraph(caption, None).paragraph_format.keep_with_next = True
+                caption_paragraph = Paragraph(caption, None)
+                caption_paragraph.alignment = WD_ALIGN_PARAGRAPH.LEFT
+                layout = caption_paragraph.paragraph_format
+                layout.left_indent = layout.right_indent = layout.first_line_indent = Pt(0)
+                layout.keep_with_next = True
             else:
                 caption = element
             _empty_line(caption, before=True)
@@ -606,8 +614,39 @@ def _format_block_spacing(body):
 
     for paragraph in body.findall(W + "p"):
         style = paragraph.find(f"{W}pPr/{W}pStyle")
-        if style is not None and style.get(W + "val") in HEADING_LEVELS and paragraph.getprevious() is not None:
-            _empty_line(paragraph, before=True)
+        if style is None or style.get(W + "val") not in HEADING_LEVELS or paragraph.getprevious() is None:
+            continue
+        previous = _remove_empty_between(paragraph, before=True)
+        layout = Paragraph(paragraph, None).paragraph_format
+        # A standalone hard page break belongs to the heading itself, not to
+        # an empty paragraph on the next page.
+        if (previous is not None and previous.tag == W + "p"
+                and not _paragraph_text(previous)
+                and previous.find(".//" + W + "br") is not None
+                and all(br.get(W + "type") == "page" for br in previous.iter(W + "br"))
+                and all(child.tag == W + "pPr" or (
+                    child.tag == W + "r" and all(node.tag in {W + "rPr", W + "br",
+                                                            W + "lastRenderedPageBreak"} for node in child)
+                ) for child in previous)):
+            body.remove(previous)
+            _remove_empty_between(paragraph, before=True)
+            layout.page_break_before = True
+        # Paragraph spacing gives one visual blank line within a page, but
+        # Word suppresses space-before at a natural page start. Explicit page
+        # breaks need no spacing either.
+        layout.space_before = Pt(0 if layout.page_break_before else 21)
+
+
+def _autofit_table_to_window(table):
+    """Word's AutoFit to Window: a preferred width of 100%, auto layout."""
+    properties = table.tblPr
+    preferred = properties.find(W + "tblW")
+    if preferred is None:
+        preferred = OxmlElement("w:tblW")
+        properties.insert_element_before(preferred, "w:jc", "w:tblLayout", "w:tblLook")
+    preferred.set(W + "type", "pct")
+    preferred.set(W + "w", "5000")
+    properties.get_or_add_tblLayout().type = "autofit"
 
 
 def _fit_coolant_table(body, table):
@@ -811,6 +850,7 @@ def write_word_report(path, result, config):
             rebuild_contents(body)
             _format_body(body)
             _format_table_rows(tables)
+            _autofit_table_to_window(tables[4])
             _fit_coolant_table(body, tables[5])
             _format_block_spacing(body)
             styles = parse_xml(template.read(STYLES_XML))
@@ -823,9 +863,11 @@ def write_word_report(path, result, config):
             )
             for name in template.namelist():
                 report.writestr(name, replacements[name] if name in replacements else template.read(name))
+        paginate_word_report(temporary)
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
     return path
+
 
 

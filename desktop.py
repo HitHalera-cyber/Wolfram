@@ -1568,9 +1568,39 @@ def verify_packaged_app(directory):
         word_report = Document(word_path)
         if any("{{" in paragraph.text for paragraph in word_report.paragraphs):
             raise RuntimeError("The Word report contains an unfilled template field.")
-        report_tables = word_report.tables
-        if len(report_tables) != 9 or len(report_tables[1].rows) < 22:
-            raise RuntimeError("The nine Word tables or shortened section list were lost.")
+        # Treat physical continuation tables as parts of the same logical
+        # report table; verify that no row or header disappeared during layout.
+        from types import SimpleNamespace
+        from sections.word_pagination import CAPTION
+
+        grouped = {}
+        header_counts = (1, 2, 1, 2, 2, 2, 2, 2, 2)
+        for part in word_report.tables:
+            caption = part._tbl.getprevious()
+            label = "".join(caption.xpath(".//w:t/text()")) if caption is not None else ""
+            match = CAPTION.match(label.strip())
+            if not match:
+                raise RuntimeError("A Word table is missing its caption.")
+            number = int(match[2])
+            if not 1 <= number <= len(header_counts):
+                raise RuntimeError("Unexpected report table number.")
+            headers = header_counts[number - 1]
+            if match[1] == "Таблица":
+                if number in grouped:
+                    raise RuntimeError("A logical report table was duplicated.")
+                grouped[number] = SimpleNamespace(rows=list(part.rows), columns=part.columns)
+            else:
+                first = grouped.get(number)
+                if (first is None or len(first.columns) != len(part.columns)
+                        or [[cell.text for cell in row.cells] for row in first.rows[:headers]]
+                        != [[cell.text for cell in row.cells] for row in part.rows[:headers]]):
+                    raise RuntimeError("A Word continuation is missing its original headers.")
+                first.rows.extend(part.rows[headers:])
+        if list(grouped) != list(range(1, 10)):
+            raise RuntimeError("The nine logical report tables were lost.")
+        report_tables = list(grouped.values())
+        if len(report_tables[1].rows) < 22:
+            raise RuntimeError("The shortened section list was lost.")
         coolant = report_tables[5]
         if (len(coolant.columns) != 11
                 or any(len(row.cells) != 11 for row in coolant.rows)
@@ -1578,15 +1608,9 @@ def verify_packaged_app(directory):
                 != [row.cells[0].text for row in report_tables[1].rows[2:]]):
             raise RuntimeError("The unified coolant table is missing columns or sections.")
         titles = {paragraph.text.strip(): paragraph for paragraph in word_report.paragraphs}
-        from docx.text.paragraph import Paragraph
-
         conclusion = titles["Выводы"]
-        separator = conclusion._p.getprevious()
-        if ("Индексы" in titles or "Продолжение таблицы 6" in titles
-                or separator is None or separator.tag != qn("w:p")
-                or Paragraph(separator, None).text.strip()
-                or not Paragraph(separator, None).paragraph_format.page_break_before
-                or conclusion.paragraph_format.page_break_before):
+        if ("Индексы" in titles or not conclusion.paragraph_format.page_break_before
+                or conclusion.paragraph_format.space_before.pt != 0):
             raise RuntimeError("The report indices or conclusion layout is incorrect.")
         if any(row.cells[2].text in ("", "—") for row in report_tables[4].rows[2:]):
             raise RuntimeError("Table 5 is missing reduced gas velocity.")
@@ -1724,3 +1748,4 @@ def main():
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
