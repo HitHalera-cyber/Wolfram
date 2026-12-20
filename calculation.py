@@ -352,6 +352,8 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
                              f"{film.mixed_ratio:.4f}. {film.summary()}"))
         if film.property_temperature_note:
             method_notes.append(("Свойства плёнки по приложению А", film.property_temperature_note))
+        if stability_note := film.stability_range_note:
+            method_notes.append(("Устойчивость плёнки по рис. 7", stability_note))
         if not 0.5 <= film.propellant_percent <= 2:
             method_notes.append(("Расход завесы",
                                  "Вариант вне рекомендуемого в §4.3 диапазона 0,5–2% общего расхода."))

@@ -1344,11 +1344,12 @@ class DesktopApp:
         self.result = result
         if self.film_readout is not None and self.fields[FILM_FLAG][1].get() and result.film is not None:
             film = result.film
-            self.film_readout.set(
+            summary = (
                 f"Ввод в сечении № {film.injection_section}, x = {film.injection_x_m:.4f} м. "
                 f"Плёнка {film.liquid_length_m * 1000:.1f} мм. {film.summary()}"
-                + (f"\n{film.property_temperature_note}" if film.property_temperature_note else "")
             )
+            self.film_readout.set("\n".join(filter(None, (summary, film.property_temperature_note,
+                                                          film.stability_range_note))))
         self.result_cards["sections"].set(str(len(result.rows)))
         temperature = max((row.get("wall_gas_side_T_K", 0) for row in result.rows), default=0)
         self.result_cards["wall"].set(f"{temperature:.1f} К" if result.thermal else "—")

@@ -292,6 +292,8 @@ def _film(result):
         ]
         if film.property_temperature_note:
             parts.append(film.property_temperature_note)
+        if stability_note := film.stability_range_note:
+            parts.append(stability_note)
         if result.rows[film.injection_section - 1]["p_Pa"] > 4.02e6:
             parts.append(eq("T_{s} = 673 К,   Q = 0"))
         else:

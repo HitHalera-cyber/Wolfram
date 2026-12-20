@@ -38,6 +38,15 @@ class FilmResult:
     mixed_ratio: float | None = None
     property_temperature_note: str = ""
 
+    @property
+    def stability_range_note(self):
+        max_reynolds, edge_stability = FIGURE_7[-1]
+        if self.film_reynolds is not None and self.film_reynolds > max_reynolds:
+            stability = f"{edge_stability:.3f}".replace(".", ",")
+            return (f"При расчётном Re = {self.film_reynolds:.0f} коэффициент устойчивости "
+                    f"принят по верхней точке рис. 7 (Re = {max_reynolds}, ηз = {stability}).")
+        return ""
+
     def summary(self):
         return (f"{self.mass_flow_kg_s:.2f} кг/с на завесу "
                 f"({self.propellant_percent:.2f}% общего расхода, "
@@ -80,8 +89,10 @@ def film_injection(rows, layer, limits):
 
 
 def stability_from_figure_7(reynolds):
-    if not 0 <= reynolds <= FIGURE_7[-1][0]:
-        raise ValueError(f"Re плёнки = {reynolds:.0f} вне диапазона рис. 7 (0–5000). Уточни расход или свойства.")
+    if not math.isfinite(reynolds) or reynolds < 0:
+        raise ValueError("Число Рейнольдса плёнки должно быть конечным и неотрицательным.")
+    if reynolds >= FIGURE_7[-1][0]:
+        return FIGURE_7[-1][1]
     for (lo, eta_lo), (hi, eta_hi) in zip(FIGURE_7, FIGURE_7[1:]):
         if reynolds <= hi:
             return eta_lo + (eta_hi - eta_lo) * (reynolds - lo) / (hi - lo)
