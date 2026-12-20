@@ -37,6 +37,8 @@ class FilmResult:
     layer_thickness_m: float | None = None
     mixed_ratio: float | None = None
     property_temperature_note: str = ""
+    liquid_end_section: int | None = None
+    gas_start_section: int | None = None
 
     @property
     def stability_range_note(self):
@@ -130,41 +132,52 @@ def _gas_mixing(rows, injection, liquid_length, layer, operating, chamber, film_
         stations.append((row, distance - liquid_length))
         distance += row["ds_to_next_m"] or 0
 
-    states = {}
     mixed_stations = [(row, s) for row, s in stations if s > 0]
+    film_end, film_end_distance = next((row, s) for row, s in reversed(stations) if s <= 0)
     for row, s in stations:
-        row["film_convective_factor"] = 0.0 if s <= 0 else 1.0
-        row["film_mixture_ratio"] = 0.0 if s <= 0 else ""
-    if mixed_stations:
-        gas = frozen_wall_gas(operating)
-        first_ratio = .2 * chamber.stoichiometric_ratio
-        # GRD starts the thermochemical model around alpha = 0.2 or at
-        # a richer region's first gas-only state if condensed species persist.
-        condensed_limit = 5e-6
-        if mixed_ratio <= first_ratio or gas(mixed_ratio).condensed_mass_fraction > condensed_limit:
-            raise ValueError(f"Завеса по GRD: при предельном O/F = {mixed_ratio:.4f} "
-                             "нет применимого однофазного газового участка для §4.3.")
-        if gas(first_ratio).condensed_mass_fraction > condensed_limit:
-            low, high = first_ratio, mixed_ratio
-            for _ in range(24):
-                middle = (low + high) / 2
-                if gas(middle).condensed_mass_fraction > condensed_limit:
-                    low = middle
-                else:
-                    high = middle
-            first_ratio = high
-        if first_ratio >= mixed_ratio:
-            raise ValueError("Однофазный газовый участок завесы не определён по §4.3.")
-        first_distance = thickness * math.sqrt(-math.log1p(-first_ratio / mixed_ratio) / strength)
-        for row, s in mixed_stations:
-            ratio = -mixed_ratio * math.expm1(-strength * (s / thickness)**2)
-            row["film_mixture_ratio"] = ratio
-            row["film_convective_factor"] = min(1.0, s / first_distance)
-            properties = gas(max(first_ratio, ratio))
-            if properties.condensed_mass_fraction > condensed_limit:
-                raise ValueError(f"RocketCEA обнаружила конденсированную фазу в газе завесы при O/F = {ratio:.4f}.")
-            states[row["i"]] = properties
-    return states, (layer_percent, mixing_k, thickness, mixed_ratio)
+        if s <= 0:
+            row["film_convective_factor"] = 0.0
+            row["film_mixture_ratio"] = 0.0
+    mixing = (layer_percent, mixing_k, thickness, mixed_ratio)
+    if not mixed_stations:
+        return {}, mixing, film_end["i"], None
+
+    gas = frozen_wall_gas(operating)
+    minimum_ratio = .15 * chamber.stoichiometric_ratio
+    condensed_limit = 5e-6
+    if mixed_ratio <= minimum_ratio:
+        raise ValueError(f"Завеса по §4.3: предельное O/F = {mixed_ratio:.4f}. "
+                         f"Оно не достигает нижней границы α = 0,15 (O/F = {minimum_ratio:.4f}).")
+
+    states = {}
+    ramp = []
+    gas_start = None
+    for row, s in mixed_stations:
+        ratio = -mixed_ratio * math.expm1(-strength * (s / thickness)**2)
+        row["film_mixture_ratio"] = ratio
+        properties = gas(ratio) if ratio >= minimum_ratio else None
+        if properties is None or properties.condensed_mass_fraction > condensed_limit:
+            if gas_start is not None:
+                raise ValueError(f"Завеса по §4.3: RocketCEA обнаружила конденсированную фазу "
+                                 f"в сечении № {row['i']} при O/F = {ratio:.4f}.")
+            ramp.append((row, s))
+            continue
+        if gas_start is None:
+            gas_start = row["i"]
+            for ramp_row, ramp_distance in ramp:
+                ramp_row["film_convective_factor"] = (ramp_distance - film_end_distance) / (s - film_end_distance)
+                ramp_row["film_ramp_reference_section"] = gas_start
+        states[row["i"]] = properties
+
+    if gas_start is None:
+        condensed = gas(mixed_ratio).condensed_mass_fraction
+        if condensed > condensed_limit:
+            raise ValueError(f"Завеса по §4.3: при предельном O/F = {mixed_ratio:.4f} "
+                             f"RocketCEA даёт {100 * condensed:.3g}% конденсированной фазы по массе. "
+                             "Однофазный участок за плёнкой не найден.")
+        raise ValueError("Завеса по §4.3: до среза нет расчётного сечения, "
+                         "где одновременно достигнуто α ≥ 0,15 и отсутствует конденсированная фаза.")
+    return states, mixing, film_end["i"], gas_start
 
 
 def apply_grd_film(rows, layer, coolant_flow, coolant_name, operating, chamber, limits):
@@ -203,12 +216,13 @@ def apply_grd_film(rows, layer, coolant_flow, coolant_name, operating, chamber, 
     length = stability * film_flow * enthalpy_rise / (perimeter * q_film)
     for row in rows:
         row["film_convective_factor"] = 1.0
+        row["film_ramp_reference_section"] = None
         row["film_mixture_ratio"] = ""
         row["film_gas_T_K"] = ""
         row["coolant_mass_flow_kg_s"] = (
             remaining if row["coolant_flow_order"] >= injection["coolant_flow_order"] else coolant_flow
         )
-    states, mixing = _gas_mixing(rows, injection, length, layer, operating, chamber, film_flow)
+    states, mixing, liquid_end, gas_start = _gas_mixing(rows, injection, length, layer, operating, chamber, film_flow)
     capped_properties = [
         f"{label} при {format(temperature, '.2f').replace('.', ',')} К"
         for label, temperature in (("теплоёмкости", mean_temperature), ("вязкости", initial_temperature))
@@ -222,7 +236,8 @@ def apply_grd_film(rows, layer, coolant_flow, coolant_name, operating, chamber, 
         )
     result = FilmResult(film_flow, layer["film_propellant_percent"], 100 * film_flow / coolant_flow,
                         remaining, injection["i"], injection["x_m"], length, stability, reynolds, *mixing,
-                        property_temperature_note=property_temperature_note)
+                        property_temperature_note=property_temperature_note,
+                        liquid_end_section=liquid_end, gas_start_section=gas_start)
     return result, states
 
 

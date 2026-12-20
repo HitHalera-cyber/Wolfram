@@ -155,10 +155,28 @@ def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity, *, w
             s_value *= film_factor
         return b, s_value, alpha, convective_flux, cp_at_wall
 
+    ramp_section = next((row["film_ramp_reference_section"] for row in rows
+                         if row.get("film_ramp_reference_section") is not None), None)
+    ramp_anchor = next((row for row in rows if row["i"] == ramp_section), None)
+
+    def march(*, singular_head=False):
+        if ramp_anchor is None:
+            return _march(rows, evaluate, conductivity, mass_flow, heat_capacity,
+                          minimum_wall_temperature, singular_head=singular_head)
+        # The linear ramp uses the flux at the first gas section, whose wall
+        # temperature is part of the same coolant and wall heat balance.
+        for _ in range(50):
+            anchor_wall = ramp_anchor["wall_gas_side_T_K"]
+            _, _, _, anchor_flux, _ = evaluate(ramp_anchor, anchor_wall)
+            result = _march(rows, evaluate, conductivity, mass_flow, heat_capacity,
+                            minimum_wall_temperature, singular_head=singular_head, ramp_flux=anchor_flux)
+            if abs(ramp_anchor["wall_gas_side_T_K"] - anchor_wall) < 1e-5:
+                return result
+        raise ValueError("Тепловой баланс переходного участка завесы не сошёлся.")
+
     # Initialize the wall field using the local profile factor.
     full = False
-    result = _march(rows, evaluate, conductivity, mass_flow, heat_capacity,
-                    minimum_wall_temperature)
+    result = march()
     for row in rows:
         row["convection_B_extrapolated"] = (
             constant_b is None and not CHART_GAMMA[0] <= chamber.gamma <= CHART_GAMMA[-1]
@@ -173,8 +191,7 @@ def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity, *, w
         for index, (left, right) in enumerate(zip(rows, rows[1:])):
             dx = (right["x_m"] - left["x_m"]) / diameter_throat
             profile_integrals[right["i"]] = profile_integrals[left["i"]] + dx * (phi3[index] + phi3[index + 1]) / 2
-        result = _march(rows, evaluate, conductivity, mass_flow, heat_capacity,
-                        minimum_wall_temperature, singular_head=(inlet_integral == 0))
+        result = march(singular_head=(inlet_integral == 0))
         if max(abs(row["wall_gas_side_T_K"] - wall) for row, wall in zip(rows, walls)) < 0.01:
             for row in rows:
                 row["convection_phi3_integral"] = profile_integrals[row["i"]]
@@ -183,7 +200,7 @@ def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity, *, w
 
 
 def _march(rows, evaluate, conductivity, mass_flow, heat_capacity,
-           minimum_wall_temperature, *, singular_head=False):
+           minimum_wall_temperature, *, singular_head=False, ramp_flux=0.0):
     flow = rows if rows[0]["coolant_flow_order"] == 1 else rows[::-1]
     inlet = flow[0]["coolant_inlet_T_K"]
     previous_row = None
@@ -222,15 +239,20 @@ def _march(rows, evaluate, conductivity, mass_flow, heat_capacity,
 
         if base_temperature <= 0:
             raise ValueError("Тепловой баланс вышел за пределы положительных температур.")
-        gas_temperature = row.get("film_gas_T_K") or row["near_wall_layer_T_K"]
-        low, high = sorted((base_temperature, gas_temperature))
-        if low < minimum_wall_temperature:
-            low = minimum_wall_temperature
-            if high < low or residual(low) > 0:
-                raise ValueError(f"В сечении {row['i']} температура стенки ниже диапазона RocketCEA "
-                                 f"({minimum_wall_temperature:g} К).")
-        wall = brentq(residual, low, high)
-        b, s, alpha, convective_flux, cp_at_wall = evaluate(row, wall)
+        if row.get("film_ramp_reference_section") is not None:
+            convective_flux = ramp_flux * row["film_convective_factor"]
+            wall = base_temperature + (resistance + convective_factor) * convective_flux
+            b = s = alpha = cp_at_wall = None
+        else:
+            gas_temperature = row.get("film_gas_T_K") or row["near_wall_layer_T_K"]
+            low, high = sorted((base_temperature, gas_temperature))
+            if low < minimum_wall_temperature:
+                low = minimum_wall_temperature
+                if high < low or residual(low) > 0:
+                    raise ValueError(f"В сечении {row['i']} температура стенки ниже диапазона RocketCEA "
+                                     f"({minimum_wall_temperature:g} К).")
+            wall = brentq(residual, low, high)
+            b, s, alpha, convective_flux, cp_at_wall = evaluate(row, wall)
         if abs(wall - base_temperature - (resistance + convective_factor) * convective_flux) > 0.01:
             raise ValueError(f"Тепловой баланс не сошёлся в сечении {row['i']}.")
         flux = convective_flux + radiation

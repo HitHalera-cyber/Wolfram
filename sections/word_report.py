@@ -220,7 +220,8 @@ def _fill_section_tables(tables, result, config, selected, throat, paths):
         row.append(cell)
     _fill_table(temperatures, 2, [
         (r["i"], _scale(r["x_m"], 1000), r.get("wall_gas_side_T_K"),
-         r.get("film_gas_T_K") or r.get("near_wall_layer_T_K", layer_temperature))
+         None if r.get("film_ramp_reference_section") is not None
+         else r.get("film_gas_T_K") or r.get("near_wall_layer_T_K", layer_temperature))
         for r in selected
     ], decimals={column: 3 for column in range(1, 4)})
     _fill_table(tables[7], 2, [
@@ -269,7 +270,7 @@ def _fill_inputs(tables, result, config, throat):
     wall_cp = _scale(layer.get("cp_at_wall_j_kg_k"), 1e-3)
     if layer.get("equilibrium_wall_cp"):
         values = [r["near_wall_cp_at_wall_J_kg_K"] / 1000 for r in result.rows
-                  if r["zone"] == "цилиндрическая часть" and "near_wall_cp_at_wall_J_kg_K" in r]
+                  if r["zone"] == "цилиндрическая часть" and r.get("near_wall_cp_at_wall_J_kg_K") is not None]
         wall_cp = f"{_table_value(min(values), 3)}–{_table_value(max(values), 3)}" if values else None
     values = (
         operating.get("engine_type"), operating["oxidizer"], operating["fuel"],

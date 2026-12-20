@@ -350,6 +350,11 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
                              f"Доля пристенка {film.layer_percent:g}%, K = {film.mixing_coefficient:g}, "
                              f"толщина слоя {film.layer_thickness_m * 1000:g} мм, O/F после перемешивания "
                              f"{film.mixed_ratio:.4f}. {film.summary()}"))
+        if film.gas_start_section is not None:
+            method_notes.append(("Переход от плёнки к газу",
+                                 f"Конец плёнки в сечении № {film.liquid_end_section}. "
+                                 f"До газового сечения № {film.gas_start_section} поток растёт линейно. "
+                                 "Далее свойства берутся из RocketCEA при местном составе."))
         if film.property_temperature_note:
             method_notes.append(("Свойства плёнки по приложению А", film.property_temperature_note))
         if stability_note := film.stability_range_note:
