@@ -22,7 +22,7 @@ def _write_sheet(book, title, headers, records):
             if isinstance(cell.value, str):
                 cell.data_type = "s"
             elif isinstance(cell.value, float):
-                cell.number_format = "0.0000" if abs(cell.value) >= 0.001 else "0.0000E+00"
+                cell.number_format = "0.000E+00" if 0 < abs(cell.value) < 0.001 else "0.000"
     for cell in sheet[1]:
         cell.fill = PatternFill(fill_type="solid", fgColor="19344B")
         cell.font = Font(color="FFFFFF", bold=True)
@@ -351,7 +351,7 @@ def write_cooling_workbook(path, rows, chamber_pressure_pa, *, checks=(), bounda
         row = first + offset
         hydraulic.merge_cells(start_row=row, start_column=1, end_row=row, end_column=4)
         hydraulic.cell(row, 1, label).font = Font(bold=True)
-        hydraulic.cell(row, 5, float(value)).number_format = "0.0000"
+        hydraulic.cell(row, 5, float(value)).number_format = "0.000"
     if checks:
         control = _write_sheet(
             book, "Контроль",
