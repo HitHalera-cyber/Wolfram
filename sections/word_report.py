@@ -25,7 +25,8 @@ from .cooling import coolant_paths
 from .mesh_plot import build_mesh_figure
 from .passage_plot import build_passage_figure
 from .word_calculation import MATH, _math, _math_run, replace_calculation_text
-from .word_contents import DOCUMENT_XML, STYLES_XML, W, format_contents_styles, rebuild_contents
+from .word_contents import (DOCUMENT_XML, HEADING_LEVELS, STYLES_XML, W,
+                            format_contents_styles, rebuild_contents)
 
 
 TEMPLATE = Path(__file__).with_name("word_template.docx")
@@ -120,6 +121,26 @@ def _set_report_table_headers(tables):
             _set_cell_text(_table_cell(tables[table_index], 1, column), "МВт", first_only=True)
     _set_cell_text(_table_cell(tables[8], 1, 6), "кПа")
 
+    # Keep every coolant characteristic in a single table. Use native Word
+    # equations for the coolant subscripts and the scaled heat-capacity change.
+    coolant = tables[5]
+    for column, equation in (
+        (1, "T_{охл}"), (2, "Δc_{p} · 10^{−3}"), (3, "c_{p,охл}"),
+        (4, "λ_{охл}"), (5, "μ_{охл}"), (6, "K_{охл}"),
+        (7, "u_{охл}"), (8, "α_{охл}"), (9, "E"), (10, "η_{p}"),
+    ):
+        _set_cell_math(_table_cell(coolant, 0, column), _math(equation))
+    # Preserve the units used by the former split table, including the
+    # existing MathType unit for K (column 6).
+    for column, unit in ((0, "—"), (1, "К"), (2, "%"), (3, "Дж/(кг·К)"),
+                         (4, "Вт/(м·К)"), (5, "мкПа·с"), (7, "м/с"),
+                         (8, "кВт/(м²·К)"), (9, "—"), (10, "—")):
+        paragraph = _table_cell(coolant, 1, column).find(W + "p")
+        for child in list(paragraph):
+            if child.tag != W + "pPr":
+                paragraph.remove(child)
+        Paragraph(paragraph, None).add_run(unit)
+
     # The multiplier in each heading restores the original dimensionless
     # quantity from the displayed value (e.g. 2,100 × 10⁵ = 210000).
     hydraulic = tables[8]
@@ -193,7 +214,7 @@ def _fill_section_tables(tables, result, config, selected, throat, paths):
         for r in selected
     ], decimals={column: 3 for column in range(1, 9)})
     _fill_table(tables[5], 2, [
-        (r["i"], r.get("coolant_T_K"), r.get("coolant_segment_cp_change_percent"),
+        (r["i"], r.get("coolant_T_K"), _scale(r.get("coolant_segment_cp_change_percent"), 1000),
          r.get("coolant_cp_j_kg_k"), r.get("coolant_conductivity_w_m_k"),
          _scale(r.get("coolant_viscosity_pa_s"), 1e6), r.get("coolant_cooling_capacity"),
          r.get("coolant_speed_m_s"), _scale(r.get("coolant_alpha_W_m2_K"), 1e-3),
@@ -467,6 +488,29 @@ def _format_body(body):
             layout.keep_with_next = True
 
 
+def _set_font_size(paragraph, size):
+    # Set both the paragraph default and every run, including newly inserted
+    # values, so the template or a table style cannot override their size.
+    ppr = paragraph.get_or_add_pPr()
+    properties = ppr.find(W + "rPr")
+    if properties is None:
+        properties = OxmlElement("w:rPr")
+        ppr.insert_element_before(properties, "w:sectPr", "w:pPrChange")
+    run_properties = [properties, *(run.get_or_add_rPr() for run in paragraph.iter(W + "r"))]
+    for properties in run_properties:
+        for tag in ("sz", "szCs"):
+            element = properties.find(W + tag)
+            if element is None:
+                element = OxmlElement("w:" + tag)
+                successors = ("w:highlight", "w:u", "w:effect", "w:bdr", "w:shd",
+                              "w:fitText", "w:vertAlign", "w:rtl", "w:cs", "w:em",
+                              "w:lang", "w:eastAsianLayout", "w:specVanish", "w:oMath", "w:rPrChange")
+                if tag == "sz":
+                    successors = ("w:szCs", *successors)
+                properties.insert_element_before(element, *successors)
+            element.set(W + "val", str(size * 2))
+
+
 def _format_table_rows(tables):
     for table, header_count in zip(tables, (1, 2, 1, 2, 2, 2, 2, 2, 2), strict=True):
         for index, row in enumerate(table.tr_lst):
@@ -474,63 +518,145 @@ def _format_table_rows(tables):
             properties.insert_element_before(OxmlElement("w:cantSplit"), "w:trHeight", "w:tblHeader", "w:trPrChange")
             if index < header_count:
                 properties.insert_element_before(OxmlElement("w:tblHeader"), "w:trPrChange")
+            else:
+                for paragraph in row.iter(W + "p"):
+                    _set_font_size(paragraph, 12)
 
 
-def _split_coolant_table(table):
-    continuation = deepcopy(table)
-    headers = (
-        (("№ сеч.", "—"), ("Tохл", "К"), ("Δcₚ", "%"), ("cₚ,охл", "Дж/(кг·К)"),
-         ("λохл", "Вт/(м·К)"), ("μохл", "мкПа·с")),
-        (("№ сеч.", "—"), None, ("uохл", "м/с"), ("αохл", "кВт/(м²·К)"),
-         ("E", "—"), ("ηₚ", "—")),
+def _paragraph_text(paragraph):
+    return "".join(node.text or "" for node in paragraph.iter(W + "t")).strip()
+
+
+def _is_empty_line(element):
+    if element is None or element.tag != W + "p":
+        return False
+    properties = element.find(W + "pPr")
+    # Never discard page/section breaks, numbered paragraphs or field runs.
+    if properties is not None and any(properties.find(W + tag) is not None
+                                      for tag in ("sectPr", "pageBreakBefore", "numPr", "pStyle")):
+        return False
+    return all(
+        child.tag == W + "pPr" or (
+            child.tag == W + "r" and all(
+                item.tag == W + "rPr" or (item.tag == W + "t" and not (item.text or "").strip())
+                for item in child
+            )
+        )
+        for child in element
     )
-    for part, indices, labels in zip((table, continuation), (set(range(6)), {0, *range(6, 11)}),
-                                     headers, strict=True):
-        grid = part.find(W + "tblGrid")
-        for index, column in enumerate(list(grid)):
-            if index not in indices:
-                grid.remove(column)
-        for column, weight in zip(grid, (10, 18, 18, 18, 18, 18), strict=True):
-            column.set(W + "w", str(weight))
-        for row_index, row in enumerate(part.findall(W + "tr")):
-            for index, cell in enumerate(row.findall(W + "tc")):
-                if index not in indices:
-                    row.remove(cell)
-            if row_index < 2:
-                for cell, label in zip(row.findall(W + "tc"), labels, strict=True):
-                    if label is not None:
-                        paragraph = cell.find(W + "p")
-                        for child in list(paragraph):
-                            if child.tag != W + "pPr":
-                                paragraph.remove(child)
-                        Paragraph(paragraph, None).add_run(label[row_index])
-    caption = OxmlElement("w:p")
-    paragraph = Paragraph(caption, None)
-    paragraph.add_run("Продолжение таблицы 6")
-    paragraph.paragraph_format.keep_with_next = True
-    paragraph.paragraph_format.first_line_indent = Pt(0)
-    table.addnext(caption)
-    caption.addnext(continuation)
-    return continuation
+
+
+def _empty_line(anchor, *, before):
+    """Replace adjacent empty paragraphs with one real, ordinary blank line."""
+    adjacent = anchor.getprevious if before else anchor.getnext
+    while _is_empty_line(adjacent()):
+        anchor.getparent().remove(adjacent())
+    blank = OxmlElement("w:p")
+    if before:
+        anchor.addprevious(blank)
+    else:
+        anchor.addnext(blank)
+    layout = Paragraph(blank, None).paragraph_format
+    layout.line_spacing = 1.5
+    layout.space_before = layout.space_after = Pt(0)
+    layout.left_indent = layout.right_indent = layout.first_line_indent = Pt(0)
+    layout.keep_with_next = before
+    if before and anchor.tag == W + "p":
+        anchor_layout = Paragraph(anchor, None).paragraph_format
+        if anchor_layout.page_break_before:
+            # The blank line must be on the new page together with the heading.
+            layout.page_break_before = True
+            anchor_layout.page_break_before = False
+
+
+def _remove_empty_between(anchor, *, before):
+    adjacent = anchor.getprevious if before else anchor.getnext
+    neighbor = adjacent()
+    while _is_empty_line(neighbor):
+        anchor.getparent().remove(neighbor)
+        neighbor = adjacent()
+    return neighbor
+
+
+def _format_block_spacing(body):
+    """Separate headings and complete captioned objects, not their components."""
+    for element in list(body):
+        if element.tag == W + "tbl":
+            previous = element.getprevious()
+            while _is_empty_line(previous):
+                previous = previous.getprevious()
+            if previous is not None and previous.tag == W + "p" and _paragraph_text(previous).startswith("Таблица "):
+                caption = _remove_empty_between(element, before=True)
+                Paragraph(caption, None).paragraph_format.keep_with_next = True
+            else:
+                caption = element
+            _empty_line(caption, before=True)
+            _empty_line(element, before=False)
+        elif element.tag == W + "p" and element.find(".//" + W + "drawing") is not None:
+            following = element.getnext()
+            while _is_empty_line(following):
+                following = following.getnext()
+            if following is not None and following.tag == W + "p" and _paragraph_text(following).startswith("Рисунок "):
+                caption = _remove_empty_between(element, before=False)
+                Paragraph(element, None).paragraph_format.keep_with_next = True
+            else:
+                caption = element
+            _empty_line(element, before=True)
+            _empty_line(caption, before=False)
+
+    for paragraph in body.findall(W + "p"):
+        style = paragraph.find(f"{W}pPr/{W}pStyle")
+        if style is not None and style.get(W + "val") in HEADING_LEVELS and paragraph.getprevious() is not None:
+            _empty_line(paragraph, before=True)
 
 
 def _fit_coolant_table(body, table):
+    """Fit the single eleven-column table inside the portrait text area."""
     section = body.find(W + "sectPr")
     margin = section.find(W + "pgMar")
     width = int(section.find(W + "pgSz").get(W + "w"))
     available = width - int(margin.get(W + "left")) - int(margin.get(W + "right"))
     columns = table.findall(f"{W}tblGrid/{W}gridCol")
-    widths = [int(column.get(W + "w")) for column in columns]
-    target = [width * available // sum(widths) for width in widths]
+    rows = table.findall(W + "tr")
+
+    # The minimum widths allow for the equations and unit labels. Numeric
+    # widths depend on the actual displayed data (12 pt Times New Roman).
+    def value_width(cell):
+        text = _paragraph_text(cell)
+        return sum(60 if char in ",." else 120 for char in text) + 60
+
+    minimum = (540, 760, 1160, 900, 830, 840, 1030, 700, 1000, 620, 620)
+    requested = [max([minimum[i], *(value_width(row.findall(W + "tc")[i]) for row in rows[2:])])
+                 for i in range(len(columns))]
+    # Allocate the full text width; keep integer twips with no overflow.
+    target = [item * available // sum(requested) for item in requested]
+    target[-1] += available - sum(target)
     for column, width in zip(columns, target, strict=True):
         column.set(W + "w", str(width))
     properties = table.tblPr
-    properties.find(W + "tblW").set(W + "w", str(sum(target)))
+    properties.find(W + "tblW").set(W + "w", str(available))
     properties.get_or_add_jc().val = WD_TABLE_ALIGNMENT.CENTER
     properties.get_or_add_tblLayout().type = "fixed"
-    for row in table.findall(W + "tr"):
+    margins = properties.find(W + "tblCellMar")
+    if margins is None:
+        margins = OxmlElement("w:tblCellMar")
+        properties.insert_element_before(margins, "w:tblLook", "w:tblCaption", "w:tblDescription", "w:tblPrChange")
+    for side in ("left", "right"):
+        node = margins.find(W + side)
+        if node is None:
+            node = OxmlElement("w:" + side)
+            margins.append(node)
+        node.set(W + "w", "30")
+        node.set(W + "type", "dxa")
+    for row_index, row in enumerate(rows):
         for cell, width in zip(row.findall(W + "tc"), target, strict=True):
             cell.find(f"{W}tcPr/{W}tcW").set(W + "w", str(width))
+            if row_index >= 2 and value_width(cell) > width:
+                # A long numeric value may need horizontal fitting, without
+                # changing its specified 12 pt size or splitting its digits.
+                cell_properties = cell.find(W + "tcPr")
+                if cell_properties.find(W + "tcFitText") is None:
+                    cell_properties.insert_element_before(OxmlElement("w:tcFitText"), "w:vAlign", "w:hideMark")
             for shape in cell.xpath('.//*[local-name()="shape"]'):
                 dimensions = re.fullmatch(r"width:([\d.]+)pt;height:([\d.]+)pt", shape.get("style", ""))
                 if dimensions:
@@ -679,15 +805,14 @@ def write_word_report(path, result, config):
             scale_note = OxmlElement("w:p")
             tables[8].addnext(scale_note)
             Paragraph(scale_note, None).add_run(
-                "Множитель в заголовке таблицы 9 показывает, на что нужно умножить "
+                "Множители в заголовках таблиц 6 и 9 показывают, на что нужно умножить "
                 "табличное значение для получения исходной безразмерной величины."
             )
             rebuild_contents(body)
             _format_body(body)
             _format_table_rows(tables)
-            continuation = _split_coolant_table(tables[5])
-            for part in (tables[5], continuation):
-                _fit_coolant_table(body, part)
+            _fit_coolant_table(body, tables[5])
+            _format_block_spacing(body)
             styles = parse_xml(template.read(STYLES_XML))
             format_contents_styles(styles)
             replacements[STYLES_XML] = etree.tostring(
@@ -702,4 +827,5 @@ def write_word_report(path, result, config):
     finally:
         temporary.unlink(missing_ok=True)
     return path
+
 

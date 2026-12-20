@@ -94,7 +94,7 @@ class WordTableTests(unittest.TestCase):
         self.assertEqual(text(t[3], 1, 6), "мм")
         self.assertEqual(values(t[4], 2)[1:], ["1234,567", "0,663", "0,200", "1,235",
                          "0,200", "1,235", "0,500", "1,735"])
-        self.assertEqual(values(t[5], 2)[1:], ["300,000", "1,235", "2500,000", "0,123",
+        self.assertEqual(values(t[5], 2)[1:], ["300,000", "1234,560", "2500,000", "0,123",
                          "12,345", "1,235", "10,000", "5,000", "0,700", "0,800"])
         self.assertEqual(values(t[6], 2)[1:], ["1234,567", "700,000", "1200,000"])
         self.assertEqual(values(t[7], 2)[1:], ["1234,567", "1,235", "1,235", "1,735",
@@ -116,25 +116,93 @@ class WordTableTests(unittest.TestCase):
         self.assertIsNotNone(cell(t[8], 0, 2).find(".//" + report.MATH + "bar"))
         self.assertEqual(self.rows, original)
 
+    def test_missing_cp_change_and_header_font_size(self):
+        self.row["coolant_segment_cp_change_percent"] = None
+        report._set_report_table_headers(self.tables)
+        report._fill_inputs(self.tables, self.result, self.config, self.row)
+        report._fill_section_tables(self.tables, self.result, self.config, self.rows,
+                                    self.row, [self.rows])
+        table = self.tables[5]
+        self.assertEqual(text(table, 2, 2), "—")
+        header_paragraph = cell(table, 1, 3).find(report.W + "p")
+        header_before = report.etree.tostring(header_paragraph)
+        report._format_table_rows(self.tables)
+        self.assertEqual(report.etree.tostring(header_paragraph), header_before)
+
     def test_exported_docx_preserves_table_values(self):
         png = BytesIO()
         Image.new("RGB", (10, 10), "white").save(png, format="PNG")
         with TemporaryDirectory() as directory:
             target = Path(directory) / "report.docx"
             # Isolate table export from unrelated graph and calculation prose generation.
-            with patch.object(report, "coolant_paths", return_value=[self.rows]),                  patch.object(report, "_selected_sections", return_value=self.rows),                  patch.object(report, "_scheme", return_value=png.getvalue()),                  patch.object(report, "_profile", return_value=png.getvalue()),                  patch.object(report, "_fill_paragraphs"),                  patch.object(report, "replace_calculation_text"):
+            with (
+                patch.object(report, "coolant_paths", return_value=[self.rows]),
+                patch.object(report, "_selected_sections", return_value=self.rows),
+                patch.object(report, "_scheme", return_value=png.getvalue()),
+                patch.object(report, "_profile", return_value=png.getvalue()),
+                patch.object(report, "_fill_paragraphs"),
+                patch.object(report, "replace_calculation_text"),
+            ):
                 report.write_word_report(target, self.result, self.config)
             with ZipFile(target) as exported:
                 self.assertIsNone(exported.testzip())
                 doc = parse_xml(exported.read(report.DOCUMENT_XML))
                 tables = doc.find(report.W + "body").findall(report.W + "tbl")
-            # Table 6 is split into two parts in the final output.
-            self.assertEqual(len(Document(target).tables), 10)
+            self.assertEqual(len(Document(target).tables), 9)
+            self.assertEqual(len(tables[5].find(report.W + "tblGrid")), 11)
+            self.assertEqual(len(values(tables[5], 2)), 11)
             self.assertEqual(text(tables[5], 2, 1), "300,000")
-            self.assertEqual(text(tables[6], 2, 2), "10,000")
+            self.assertEqual(text(tables[5], 2, 2), "1234,560")
+            self.assertEqual(text(tables[5], 2, 7), "10,000")
+            self.assertNotIn("Продолжение таблицы 6", report._paragraph_text(doc))
+            for table, header_count in zip(tables, (1, 2, 1, 2, 2, 2, 2, 2, 2), strict=True):
+                for row in table.findall(report.W + "tr")[header_count:]:
+                    for paragraph in row.iter(report.W + "p"):
+                        self.assertEqual(paragraph.find(f"{report.W}pPr/{report.W}rPr/{report.W}sz").get(report.W + "val"), "24")
+                        for run in paragraph.iter(report.W + "r"):
+                            for tag in ("sz", "szCs"):
+                                self.assertEqual(run.find(f"{report.W}rPr/{report.W}{tag}").get(report.W + "val"), "24")
+            for column, subscript in ((1, "охл"), (3, "p,охл"), (4, "охл"), (5, "охл"),
+                                      (6, "охл"), (7, "охл"), (8, "охл")):
+                equation = cell(tables[5], 0, column).find(".//" + report.MATH + "oMath")
+                sub = equation.find(".//" + report.MATH + "sub")
+                self.assertEqual("".join(n.text or "" for n in sub.iter(report.MATH + "t")), subscript)
+            equation = cell(tables[5], 0, 2).find(".//" + report.MATH + "oMath")
+            self.assertEqual(equation.find(".//" + report.MATH + "sup").find(".//" + report.MATH + "t").text, "−3")
+            self.assertEqual(text(tables[5], 1, 2), "%")
+            self.assertEqual(text(tables[5], 1, 5), "мкПа·с")
+            body = doc.find(report.W + "body")
+            section = body.find(report.W + "sectPr")
+            margin = section.find(report.W + "pgMar")
+            available = int(section.find(report.W + "pgSz").get(report.W + "w")) - sum(
+                int(margin.get(report.W + side)) for side in ("left", "right"))
+            self.assertEqual(sum(int(c.get(report.W + "w")) for c in tables[5].find(report.W + "tblGrid")), available)
+            def assert_blank(node):
+                self.assertIsNotNone(node)
+                self.assertEqual(node.tag, report.W + "p")
+                self.assertEqual(report._paragraph_text(node), "")
+                self.assertIsNone(node.find(".//" + report.W + "drawing"))
+                self.assertIsNone(node.find(".//" + report.W + "br"))
+            for table in tables:
+                caption = table.getprevious()
+                self.assertTrue(report._paragraph_text(caption).startswith("Таблица "))
+                assert_blank(caption.getprevious())
+                assert_blank(table.getnext())
+            for paragraph in body.findall(report.W + "p"):
+                if paragraph.find(".//" + report.W + "drawing") is not None:
+                    caption = paragraph.getnext()
+                    self.assertTrue(report._paragraph_text(caption).startswith("Рисунок "))
+                    assert_blank(paragraph.getprevious())
+                    assert_blank(caption.getnext())
+                style = paragraph.find(f"{report.W}pPr/{report.W}pStyle")
+                if style is not None and style.get(report.W + "val") in report.HEADING_LEVELS:
+                    assert_blank(paragraph.getprevious())
+                    self.assertIsNone(paragraph.getprevious().find(f"{report.W}pPr/{report.W}pStyle"))
+
             self.assertEqual(values(tables[-1], 2), ["1", "2,346", "1,235", "4,568",
                              "12,346", "23,457", "12,345"])
 
 
 if __name__ == "__main__":
     unittest.main()
+
