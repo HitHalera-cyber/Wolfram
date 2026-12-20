@@ -8,6 +8,22 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 
+def _format_numeric_column(cells):
+    """Use one display format for all numbers in a table column."""
+    numeric_cells = [
+        cell for cell in cells
+        if isinstance(cell.value, (int, float)) and not isinstance(cell.value, bool)
+    ]
+    if not any(isinstance(cell.value, float) for cell in numeric_cells):
+        return
+    number_format = (
+        "0.000E+00" if any(0 < abs(cell.value) < 0.001 for cell in numeric_cells)
+        else "0.000"
+    )
+    for cell in numeric_cells:
+        cell.number_format = number_format
+
+
 def _write_sheet(book, title, headers, records):
     sheet = book.create_sheet(title)
     sheet.append(headers)
@@ -21,8 +37,8 @@ def _write_sheet(book, title, headers, records):
         for cell in sheet[sheet.max_row]:
             if isinstance(cell.value, str):
                 cell.data_type = "s"
-            elif isinstance(cell.value, float):
-                cell.number_format = "0.0000" if abs(cell.value) >= 0.001 else "0.0000E+00"
+    for column in sheet.iter_cols(min_row=2):
+        _format_numeric_column(column)
     for cell in sheet[1]:
         cell.fill = PatternFill(fill_type="solid", fgColor="19344B")
         cell.font = Font(color="FFFFFF", bold=True)
@@ -351,7 +367,8 @@ def write_cooling_workbook(path, rows, chamber_pressure_pa, *, checks=(), bounda
         row = first + offset
         hydraulic.merge_cells(start_row=row, start_column=1, end_row=row, end_column=4)
         hydraulic.cell(row, 1, label).font = Font(bold=True)
-        hydraulic.cell(row, 5, float(value)).number_format = "0.0000"
+        hydraulic.cell(row, 5, float(value))
+    _format_numeric_column(hydraulic.cell(row, 5) for row in range(first, first + 3))
     if checks:
         control = _write_sheet(
             book, "Контроль",
