@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from io import BytesIO
+from numbers import Real
 from pathlib import Path
 import re
 from tempfile import NamedTemporaryFile
@@ -23,7 +24,7 @@ from .config import DEFAULT_NEAR_WALL_PROFILE, NEAR_WALL_PROFILES
 from .cooling import coolant_paths
 from .mesh_plot import build_mesh_figure
 from .passage_plot import build_passage_figure
-from .word_calculation import MATH, replace_calculation_text
+from .word_calculation import MATH, _math, _math_run, replace_calculation_text
 from .word_contents import DOCUMENT_XML, STYLES_XML, W, format_contents_styles, rebuild_contents
 
 
@@ -59,6 +60,13 @@ def _scale(value, factor):
     return value * factor if value not in ("", None) else None
 
 
+def _table_value(value, decimals):
+    """Fixed decimal places for physical quantities, without scientific notation."""
+    if decimals is not None and isinstance(value, Real) and not isinstance(value, bool):
+        return f"{value:.{decimals}f}".replace(".", ",")
+    return _value(value)
+
+
 def _fill_table(table, first, records, value_columns=None, *, decimals=None):
     rows = table.findall(W + "tr")[first:]
     for row, record in zip(rows, records, strict=False):
@@ -69,12 +77,67 @@ def _fill_table(table, first, records, value_columns=None, *, decimals=None):
             texts = list(paragraph.iter(W + "t"))
             if not texts:
                 texts = [etree.SubElement(etree.SubElement(paragraph, W + "r"), W + "t")]
-            if decimals is not None and isinstance(value, float):
-                texts[0].text = f"{value:.{decimals}f}".rstrip("0").rstrip(".").replace(".", ",")
-            else:
-                texts[0].text = _value(value)
+            places = decimals.get(column) if isinstance(decimals, dict) else decimals
+            texts[0].text = _table_value(value, places)
+            for text in texts[1:]:
+                text.text = ""
     for row in rows[len(records):]:
         table.remove(row)
+
+
+def _table_cell(table, row, column):
+    return table.findall(W + "tr")[row].findall(W + "tc")[column]
+
+
+def _set_cell_text(cell, text, *, first_only=False):
+    """Keep the original run formatting (including superscript unit exponents)."""
+    texts = list(cell.iter(W + "t"))
+    texts[0].text = text
+    if not first_only:
+        for node in texts[1:]:
+            node.text = ""
+
+
+def _set_cell_math(cell, equation):
+    # Replace the template's MathType OLE object with an editable Word equation.
+    paragraph = cell.find(W + "p")
+    for child in list(paragraph):
+        if child.tag != W + "pPr":
+            paragraph.remove(child)
+    paragraph.append(equation)
+
+
+def _set_report_table_headers(tables):
+    _set_cell_text(_table_cell(tables[0], 4, 1), "Тяга двигателя")
+    _set_cell_math(_table_cell(tables[0], 4, 2), _math("P"))
+    _set_cell_text(_table_cell(tables[0], 21, 3), "мкН", first_only=True)
+    for table_index, columns in ((1, (1, 2, 6, 7)), (3, (6,)), (4, (1,)),
+                                 (6, (1,)), (7, (1,)), (8, (5,))):
+        for column in columns:
+            _set_cell_text(_table_cell(tables[table_index], 1, column), "мм")
+    for table_index, columns in ((4, (6, 7, 8)), (7, (3, 4))):
+        for column in columns:
+            _set_cell_text(_table_cell(tables[table_index], 1, column), "МВт", first_only=True)
+    _set_cell_text(_table_cell(tables[8], 1, 6), "кПа")
+
+    # The multiplier in each heading restores the original dimensionless
+    # quantity from the displayed value (e.g. 2,100 × 10⁵ = 210000).
+    hydraulic = tables[8]
+    _set_cell_math(_table_cell(hydraulic, 0, 1), _math("Re · 10^{5}"))
+    roughness = _math(" · 10^{−3}")
+    overbar = OxmlElement("m:bar")
+    properties = OxmlElement("m:barPr")
+    position = OxmlElement("m:pos")
+    position.set(MATH + "val", "top")
+    properties.append(position)
+    overbar.append(properties)
+    base = OxmlElement("m:e")
+    base.append(_math_run("Δ"))
+    overbar.append(base)
+    roughness.insert(0, overbar)
+    _set_cell_math(_table_cell(hydraulic, 0, 2), roughness)
+    _set_cell_math(_table_cell(hydraulic, 0, 3), _math("Re_{гр} · 10^{5}"))
+    _set_cell_math(_table_cell(hydraulic, 0, 4), _math("ζ · 10^{−3}"))
 
 
 def _selected_sections(result, throat, paths):
@@ -101,18 +164,19 @@ def _selected_sections(result, throat, paths):
 
 def _fill_section_tables(tables, result, config, selected, throat, paths):
     _fill_table(tables[1], 2, [
-        (r["i"], r["x_m"], r["D_m"], r["D_over_D_throat"], r["F_m2"], r["F_over_F_throat"],
-         r["dx_to_next_m"], r["ds_to_next_m"], r["wall_area_to_next_m2"],
+        (r["i"], _scale(r["x_m"], 1000), _scale(r["D_m"], 1000),
+         r["D_over_D_throat"], r["F_m2"], r["F_over_F_throat"],
+         _scale(r["dx_to_next_m"], 1000), _scale(r["ds_to_next_m"], 1000), r["wall_area_to_next_m2"],
          r["i"] if r["ds_to_next_m"] not in ("", None) else None)
         for r in selected
-    ], decimals=5)
+    ], decimals={1: 3, 2: 3, 3: 3, 4: 3, 5: 3, 6: 3, 7: 3, 8: 5})
     _fill_table(tables[3], 2, [
         (r["i"], r.get("rib_count"), _scale(r.get("rib_pitch_m"), 1000),
          _scale(r.get("rib_pitch_m"), 1000), r.get("coolant_flow_area_m2"),
-         _scale(r.get("coolant_hydraulic_D_m"), 1000), r.get("coolant_mean_D_m"),
+         _scale(r.get("coolant_hydraulic_D_m"), 1000), _scale(r.get("coolant_mean_D_m"), 1000),
          r["rib_count"] // throat["rib_count"] if "rib_count" in r else None)
         for r in selected
-    ])
+    ], decimals={2: 3, 3: 3, 4: 5, 5: 3, 6: 3})
     # The report defines beta = lambda * sqrt((k - 1) / (k + 1)).
     gamma = result.chamber.gamma
     lambda_scale = ((gamma + 1) / (gamma - 1))**0.5
@@ -120,13 +184,14 @@ def _fill_section_tables(tables, result, config, selected, throat, paths):
     uses_core_reference = layer.get("profile", DEFAULT_NEAR_WALL_PROFILE) == DEFAULT_NEAR_WALL_PROFILE
     core_temperature = result.chamber.temperature_k
     _fill_table(tables[4], 2, [
-        (r["i"], r["x_m"], r["beta"] * lambda_scale, r["beta"], r.get("convection_S"),
+        (r["i"], _scale(r["x_m"], 1000), r["beta"] * lambda_scale, r["beta"], r.get("convection_S"),
          _scale(r.get("wall_gas_side_T_K"), 1 / (
              core_temperature if uses_core_reference else r.get("near_wall_layer_T_K", core_temperature))),
-         r.get("convective_heat_flux_W_m2"), r.get("radiative_heat_flux_W_m2"),
-         r.get("total_heat_flux_W_m2", r.get("convective_heat_flux_W_m2")))
+         _scale(r.get("convective_heat_flux_W_m2"), 1e-6),
+         _scale(r.get("radiative_heat_flux_W_m2"), 1e-6),
+         _scale(r.get("total_heat_flux_W_m2", r.get("convective_heat_flux_W_m2")), 1e-6))
         for r in selected
-    ])
+    ], decimals={column: 3 for column in range(1, 9)})
     _fill_table(tables[5], 2, [
         (r["i"], r.get("coolant_T_K"), r.get("coolant_segment_cp_change_percent"),
          r.get("coolant_cp_j_kg_k"), r.get("coolant_conductivity_w_m_k"),
@@ -135,7 +200,7 @@ def _fill_section_tables(tables, result, config, selected, throat, paths):
          r.get("coolant_rib_efficiency"),
          r["coolant_effective_alpha_W_m2_K"] / r["coolant_alpha_W_m2_K"] if result.coolant else None)
         for r in selected
-    ])
+    ], decimals={column: 3 for column in range(1, 11)})
     temperatures = tables[6]
     layer_temperature = config.get("cooling", {}).get("near_wall_layer", {}).get("temperature_k")
     grid = temperatures.find(W + "tblGrid")
@@ -154,16 +219,17 @@ def _fill_section_tables(tables, result, config, selected, throat, paths):
         node.text = ("Температура газа", "К")[row_index] if row_index < 2 else ""
         row.append(cell)
     _fill_table(temperatures, 2, [
-        (r["i"], r["x_m"], r.get("wall_gas_side_T_K"),
+        (r["i"], _scale(r["x_m"], 1000), r.get("wall_gas_side_T_K"),
          r.get("film_gas_T_K") or r.get("near_wall_layer_T_K", layer_temperature))
         for r in selected
-    ])
+    ], decimals={column: 3 for column in range(1, 4)})
     _fill_table(tables[7], 2, [
-        (r["i"], r["x_m"], r.get("convection_S"), r.get("convective_heat_flux_W_m2"),
-         r.get("total_heat_flux_W_m2", r.get("convective_heat_flux_W_m2")), r.get("coolant_T_K"),
+        (r["i"], _scale(r["x_m"], 1000), r.get("convection_S"),
+         _scale(r.get("convective_heat_flux_W_m2"), 1e-6),
+         _scale(r.get("total_heat_flux_W_m2", r.get("convective_heat_flux_W_m2")), 1e-6), r.get("coolant_T_K"),
          r.get("wall_gas_side_T_K"), r.get("wall_coolant_side_T_K"))
         for r in selected
-    ])
+    ], decimals={column: 3 for column in range(1, 8)})
 
     selected_ids = {r["i"] for r in selected}
     segments = {}
@@ -185,12 +251,12 @@ def _fill_section_tables(tables, result, config, selected, throat, paths):
             key=lambda index: min(abs(index - other) for other in keep),
         ))
     _fill_table(tables[8], 2, [
-        (index, r["coolant_segment_Re"], r["coolant_segment_relative_roughness"],
-         r["coolant_segment_Re_limit"], r["coolant_segment_friction_factor"], length,
-         r["coolant_friction_dp_to_next_pa"] / 1e6)
+        (index, r["coolant_segment_Re"] / 1e5, r["coolant_segment_relative_roughness"] * 1000,
+         r["coolant_segment_Re_limit"] / 1e5, r["coolant_segment_friction_factor"] * 1000,
+         _scale(length, 1000), r["coolant_friction_dp_to_next_pa"] / 1000)
         for index in sorted(keep)
         for r, length in (segments[index],)
-    ])
+    ], decimals={column: 3 for column in range(1, 7)})
 
 
 def _fill_inputs(tables, result, config, throat):
@@ -204,23 +270,23 @@ def _fill_inputs(tables, result, config, throat):
     if layer.get("equilibrium_wall_cp"):
         values = [r["near_wall_cp_at_wall_J_kg_K"] / 1000 for r in result.rows
                   if r["zone"] == "цилиндрическая часть" and "near_wall_cp_at_wall_J_kg_K" in r]
-        wall_cp = f"{_value(min(values))}–{_value(max(values))}" if values else None
+        wall_cp = f"{_table_value(min(values), 3)}–{_table_value(max(values), 3)}" if values else None
     values = (
         operating.get("engine_type"), operating["oxidizer"], operating["fuel"],
-        f"{_value(operating['vacuum_thrust_n'] / 1000)}/—", chamber.pressure_pa / 1e6,
+        operating["vacuum_thrust_n"] / 1000, chamber.pressure_pa / 1e6,
         operating["exit_pressure_pa"] / 1e6, chamber.stoichiometric_ratio,
         chamber.excess_oxidizer, chamber.mixture_ratio, chamber.mass_flow_kg_s,
         chamber.mass_flow_kg_s / (1 + chamber.mixture_ratio),
         result.coolant.mass_flow_kg_s if result.coolant else None, chamber.temperature_k, chamber.gamma,
         layer.get("excess_oxidizer"), layer.get("mixture_ratio"), layer.get("temperature_k"),
         _scale(layer.get("cp_gas_j_kg_k"), 1e-3), wall_cp,
-        _scale(layer.get("gas_constant_j_kg_k"), 1e-3), layer.get("viscosity_pa_s"),
+        _scale(layer.get("gas_constant_j_kg_k"), 1e-3), _scale(layer.get("viscosity_pa_s"), 1e6),
         None, result.coolant_temperature_limit_k, limits.get("wall_gas_max_k"),
         limits.get("wall_coolant_max_k"),
         _scale(limits.get("pressure_loss_max_percent"), chamber.pressure_pa / inlet_pressure)
         if inlet_pressure is not None else None,
     )
-    _fill_table(tables[0], 1, [(v,) for v in values], (4,))
+    _fill_table(tables[0], 1, [(v,) for v in values], (4,), decimals=3)
     input_rows = tables[0].findall(W + "tr")
     previous = input_rows[21]
     extra_inputs = [
@@ -246,7 +312,7 @@ def _fill_inputs(tables, result, config, throat):
             for attribute in tuple(item.attrib):
                 if etree.QName(attribute).localname in {"paraId", "textId"}:
                     del item.attrib[attribute]
-        for cell, content in zip(row.findall(W + "tc"), ("", label, symbol, "—", _value(value)), strict=True):
+        for cell, content in zip(row.findall(W + "tc"), ("", label, symbol, "—", _table_value(value, 3)), strict=True):
             texts = list(cell.iter(W + "t"))
             texts[0].text = content
             for node in texts[1:]:
@@ -572,6 +638,7 @@ def write_word_report(path, result, config):
             document = parse_xml(template.read(DOCUMENT_XML))
             body = document.find(W + "body")
             tables = body.findall(W + "tbl")
+            _set_report_table_headers(tables)
             _fill_inputs(tables, result, config, throat)
             _fill_section_tables(tables, result, config, selected, throat, paths)
             _fill_paragraphs(body, result, config, throat)
@@ -608,6 +675,12 @@ def write_word_report(path, result, config):
                     if style is not None and style.get(W + "val") == "1":
                         break
                     body.remove(paragraph)
+            scale_note = OxmlElement("w:p")
+            tables[8].addnext(scale_note)
+            Paragraph(scale_note, None).add_run(
+                "Множитель в заголовке таблицы 9 показывает, на что нужно умножить "
+                "табличное значение для получения исходной безразмерной величины."
+            )
             rebuild_contents(body)
             _format_body(body)
             _format_table_rows(tables)
@@ -628,3 +701,4 @@ def write_word_report(path, result, config):
     finally:
         temporary.unlink(missing_ok=True)
     return path
+
