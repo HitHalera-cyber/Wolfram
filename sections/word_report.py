@@ -239,6 +239,23 @@ def _fill_inputs(tables, result, config, throat):
     _fill_table(tables[2], 1, [(v,) for v in passage_values], (1,))
 
 
+def _replace_template_paragraph(paragraph, text):
+    """Retain paragraph and character styling while replacing obsolete content."""
+    runs = paragraph.findall(W + "r")
+    source = next((run for run in runs if run.find(W + "t") is not None), None)
+    if source is None and runs:
+        source = runs[0]
+    properties = source.find(W + "rPr") if source is not None else None
+    run = etree.Element(W + "r")
+    if properties is not None:
+        run.append(deepcopy(properties))
+    etree.SubElement(run, W + "t").text = text
+    for child in list(paragraph):
+        if child.tag not in {W + "pPr", W + "bookmarkStart", W + "bookmarkEnd"}:
+            paragraph.remove(child)
+    paragraph.append(run)
+
+
 def _fill_paragraphs(body, result, config, throat):
     operating = config["operating"]
     cooling = config.get("cooling", {})
@@ -315,23 +332,64 @@ def _fill_paragraphs(body, result, config, throat):
         )
         for node in texts[1:]:
             node.text = ""
-    for position, title in (
-        (300, "Температура пристеночного газа и огневой стенки"),
-        (304, ""),
-        (310, "Итоговый расчёт температуры огневой стенки"),
-        (314, "Результаты приведены в таблице"),
-    ):
-        texts = body[position].iter(W + "t")
-        next(texts).text = title
-        if position in (300, 310):
-            for text in texts:
-                text.text = ""
+    # The template predates the numerical implementation. Replace only
+    # statements whose assumptions are known to differ from the actual run.
+    limits = cooling.get("limits", {})
+    notes = dict(result.method_notes)
+    wall_limit = limits.get("wall_gas_max_k")
+    pressure_limit = limits.get("pressure_loss_max_percent")
+    paths = coolant_paths(result.rows) if result.coolant else []
+    inlet_values = ", ".join(
+        f"{path[0].get('coolant_circuit', 'Вход')} — {_value(path[0]['coolant_pressure_pa'] / 1e6)} МПа"
+        for path in paths
+    )
+    changes = {
+        33: "Данное домашнее задание выполнено с использованием программы Wolfram. "
+            "Применённые расчётные модели и допущения определяются исходными данными "
+            "и выбранными режимами расчёта.",
+        98: (f"Допустимая температура огневой стенки со стороны газа назначается {_value(wall_limit)} К."
+             if wall_limit is not None else "Предел температуры огневой стенки со стороны газа не задан."),
+        100: (f"Допустимые гидравлические потери составляют {_value(pressure_limit)}% "
+              "от давления в камере сгорания." if pressure_limit is not None
+              else "Допустимый предел гидравлических потерь не задан."),
+        159: "Результаты расчёта геометрии для основных сечений представлены в таблице 4.",
+        300: "Температура пристеночного газа и огневой стенки",
+        304: "Результаты определения температуры огневой стенки представлены в таблице 7.",
+        310: "Итоговый расчёт температуры огневой стенки",
+        312: notes.get("Тепловой баланс", "Результаты приводятся по выполненному расчёту."),
+        313: "Отдельный пересчёт по формуле второго приближения исходного шаблона не выполняется.",
+        314: "Результаты расчёта представлены в таблице 8.",
+        333: "При расчёте снижения давления охладителя учитываются потери на трение. "
+             "Другие составляющие суммарных потерь в данной модели не определяются.",
+        339: "Поправка на форму канала определяется в соответствии с выбранным типом тракта охлаждения.",
+        347: "Давление на входе в тракт охлаждения задаётся исходными данными.",
+        348: f"Давление на входе: {inlet_values}." if inlet_values else "Данные о давлении на входе отсутствуют.",
+        349: "",
+    }
+    if result.cooling_circuits:
+        changes[252] = "Расчёт изменения температуры охладителя ведётся по каждому контуру отдельно."
+    else:
+        changes[252] = "Расчёт изменения температуры охладителя ведётся по ходу его течения."
+    if radiation:
+        changes[205] = "Эквивалентная длина хода луча задаётся в исходных данных расчёта."
+        changes[206] = notes.get("Излучение", "Используются заданные параметры излучения.")
+        changes[213] = "Излучательная способность углекислого газа определяется по табличным зависимостям."
+        changes[214] = "Нулевая степень черноты водяных паров и поправочный коэффициент определяются по табличным зависимостям."
+    for position, text in changes.items():
+        _replace_template_paragraph(body[position], text)
+
+    # Report the actual model selected for this run, using the existing
+    # calculation metadata rather than a second independent set of assumptions.
+    intro = Paragraph(body[33], None)
+    intro.add_run(" " + " ".join(
+        f"{name}: {note}" for name, note in result.method_notes
+    ) if result.method_notes else "")
     next(n for n in body[306].iter(W + "t") if n.text and n.text.startswith(" – ")).text = (
         " — Температура огневой стенки и пристеночного газа"
     )
 
 
-def _add_equation_results(body, row, paths):
+def _add_equation_results(body, row):
     results = {
         116: ("D/Dкр", row["D_over_D_throat"], ""),
         118: ("F", row["F_m2"], "м²"),
@@ -356,17 +414,6 @@ def _add_equation_results(body, row, paths):
         Paragraph(answer, None).add_run(
             f"Сечение {row['i']}. {label} = {amount}."
         )
-    if paths:
-        # Match the inlet-pressure equation by its order after the last table.
-        last_table = body.findall(W + "tbl")[-1]
-        equation = next(p for p in last_table.itersiblings(W + "p") if p.find(".//" + W + "object") is not None)
-        answers = ", ".join(
-            f"{path[0].get('coolant_circuit', 'Вход')} — {_value(path[0]['coolant_pressure_pa'] / 1e6)} МПа"
-            for path in paths
-        )
-        answer = OxmlElement("w:p")
-        equation.addnext(answer)
-        Paragraph(answer, None).add_run(f"Давление на входе. {answers}.")
 
 
 def _format_body(body):
@@ -554,7 +601,7 @@ def write_word_report(path, result, config):
             _fill_paragraphs(body, result, config, throat)
             unused_notes = [body[96], body[309]]
             first_section_caption = body[129]
-            _add_equation_results(body, rows[0], paths)
+            _add_equation_results(body, rows[0])
             note = OxmlElement("w:p")
             first_section_caption.addprevious(note)
             Paragraph(note, None).add_run(
