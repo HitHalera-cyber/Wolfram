@@ -4,6 +4,7 @@ from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 from zipfile import ZipFile
 
 from docx import Document
@@ -47,6 +48,40 @@ class PaginationTests(unittest.TestCase):
                               for row in table.findall(paging.W + "tr")[h:]], texts)
             for table, _, _, h in parts:
                 self.assertEqual([paging._text(row) for row in table.findall(paging.W + "tr")[:h]], expected_headers)
+
+    def test_missing_or_failed_renderer_creates_continuations(self):
+        def broken_backend(path, work):
+            raise RuntimeError("Word unavailable")
+
+        for backends in ([], [broken_backend]):
+            with self.subTest(backends=backends), TemporaryDirectory() as directory:
+                path = Path(directory) / "report.docx"
+                self.make_document(path)
+                original = Document(path)
+                data = [row.cells[0].text for row in original.tables[0].rows[2:]]
+                with patch.object(paging, "_available_backends", return_value=backends):
+                    if backends:
+                        with self.assertWarns(RuntimeWarning):
+                            self.assertFalse(paging.paginate_word_report(path))
+                    else:
+                        self.assertFalse(paging.paginate_word_report(path))
+                result = Document(path)
+                self.assertGreater(len(result.tables), 1)
+                self.assertEqual([row.cells[0].text for table in result.tables for row in table.rows[2:]], data)
+                with ZipFile(path) as archive:
+                    document = etree.fromstring(archive.read(paging.DOCUMENT))
+                for index, (table, caption, number, headers) in enumerate(paging._tables(document)):
+                    self.assertEqual(number, 1)
+                    if index:
+                        self.assertEqual(paging._text(caption), "Продолжение таблицы 1")
+                        self.assertTrue(paging._has_page_break(caption))
+                    rows = table.findall(paging.W + "tr")
+                    for row_index, row in enumerate(rows):
+                        for paragraph in row.iter(paging.W + "p"):
+                            self.assertEqual(paragraph.find(f"{paging.W}pPr/{paging.W}keepNext").get(paging.W + "val"),
+                                             "1" if row_index < len(rows) - 1 else "0")
+                    self.assertEqual([paging._text(row) for row in rows[:headers]],
+                                     ["".join(c.text for c in row.cells) for row in original.tables[0].rows[:headers]])
 
     @unittest.skipUnless(shutil.which("soffice") and shutil.which("pdfinfo"), "LibreOffice and Poppler not installed")
     def test_real_page_boundaries(self):

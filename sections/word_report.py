@@ -117,6 +117,15 @@ def _set_report_table_headers(tables):
                                  (6, (1,)), (7, (1,)), (8, (5,))):
         for column in columns:
             _set_cell_text(_table_cell(tables[table_index], 1, column), "мм")
+    # Table 4, flow area f: use Word's real superscript formatting, rather
+    # than printing the literal caret from the original template.
+    unit = _table_cell(tables[3], 1, 4).find(W + "p")
+    for child in list(unit):
+        if child.tag != W + "pPr":
+            unit.remove(child)
+    paragraph = Paragraph(unit, None)
+    paragraph.add_run("м")
+    paragraph.add_run("2").font.superscript = True
     for table_index, columns in ((4, (6, 7, 8)), (7, (3, 4))):
         for column in columns:
             _set_cell_text(_table_cell(tables[table_index], 1, column), "МВт", first_only=True)
@@ -673,9 +682,7 @@ def _fit_coolant_table(body, table):
     for column, width in zip(columns, target, strict=True):
         column.set(W + "w", str(width))
     properties = table.tblPr
-    properties.find(W + "tblW").set(W + "w", str(available))
     properties.get_or_add_jc().val = WD_TABLE_ALIGNMENT.CENTER
-    properties.get_or_add_tblLayout().type = "fixed"
     margins = properties.find(W + "tblCellMar")
     if margins is None:
         margins = OxmlElement("w:tblCellMar")
@@ -850,8 +857,9 @@ def write_word_report(path, result, config):
             rebuild_contents(body)
             _format_body(body)
             _format_table_rows(tables)
-            _autofit_table_to_window(tables[4])
             _fit_coolant_table(body, tables[5])
+            for table in tables:
+                _autofit_table_to_window(table)
             _format_block_spacing(body)
             styles = parse_xml(template.read(STYLES_XML))
             format_contents_styles(styles)
