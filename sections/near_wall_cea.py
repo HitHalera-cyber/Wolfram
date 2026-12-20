@@ -1,11 +1,70 @@
 """Estimate equilibrium near-wall gas properties at chamber pressure."""
 
 import math
+from dataclasses import dataclass
+from functools import lru_cache
 
 import numpy as np
 from scipy.optimize import brentq
 
-from .cea_support import create_cea
+from .cea_support import _creation_lock, create_cea
+
+
+@dataclass(frozen=True)
+class FrozenGas:
+    temperature_k: float
+    viscosity_pa_s: float
+    gas_constant: float
+    condensed_mass_fraction: float
+    breakpoints_k: tuple
+    cp_coefficients: tuple
+
+    def heat_capacity(self, temperature_k):
+        middle, upper = self.breakpoints_k
+        interval = int(temperature_k > middle) + int(temperature_k > upper)
+        return sum(coefficient * temperature_k**power
+                   for coefficient, power in zip(self.cp_coefficients[interval], range(-2, 5)))
+
+
+def frozen_wall_gas(operating):
+    """Freeze chamber product abundances and sample their NASA Cp polynomials."""
+    from rocketcea import py_cea
+
+    pressure = operating["chamber_pressure_pa"]
+    cea = create_cea(fuelName=operating["fuel"], oxName=operating["oxidizer"],
+                     custom_components=operating.get("custom_components"), pressure_units="Pa",
+                     temperature_units="K", viscosity_units="poise")
+
+    @lru_cache(maxsize=2048)
+    def state(ratio):
+        # RocketCEA 1.2.3 exposes the product coefficients and abundances through
+        # the Fortran common blocks. Copy the weighted coefficients before another solve.
+        with _creation_lock:
+            _, viscosity, _, _ = cea.get_Chamber_Transport(Pc=pressure, MR=ratio, frozen=1)
+            index = cea.cea_obj.i_chm
+            gas_count, count = map(int, (py_cea.indx.ng, py_cea.indx.ngc))
+            amounts = py_cea.comp.en[:count, index]
+            weights = py_cea.therm.mw[:count]
+            total_mass = float(amounts @ weights)
+            if not 0.999 <= total_mass <= 1.001 or gas_count <= 0:
+                raise ValueError(f"RocketCEA не определила состав продуктов завесы при O/F = {ratio:g}.")
+            coefficients = 8314.51 * np.einsum("s,sik->ki", amounts[:gas_count],
+                                               py_cea.therm.coef[:gas_count, :7, :])
+            result = FrozenGas(
+                float(py_cea.prtout.ttt[index]), float(viscosity * 0.1),
+                float(8314.51 * np.sum(amounts[:gas_count]) / total_mass),
+                float(amounts[gas_count:] @ weights[gas_count:] / total_mass),
+                tuple(map(float, py_cea.therm.tg[1:3])),
+                tuple(tuple(map(float, values / total_mass)) for values in coefficients),
+            )
+        if not all(math.isfinite(value) and value > 0 for value in (
+            result.temperature_k, result.viscosity_pa_s, result.gas_constant,
+            result.heat_capacity(result.temperature_k),
+        )):
+            raise ValueError(f"RocketCEA вернула некорректные свойства газа завесы при O/F = {ratio:g}.")
+        return result
+
+    return state
 
 
 def calculate_near_wall_properties(operating, temperature, excess_component):

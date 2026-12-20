@@ -256,6 +256,12 @@ def write_cooling_workbook(path, rows, chamber_pressure_pa, *, checks=(), bounda
         for row in notes.iter_rows(min_row=2):
             row[1].alignment = Alignment(wrap_text=True, vertical="center")
             notes.row_dimensions[row[1].row].height = 42
+    if "film_mixture_ratio" in rows[0]:
+        _write_sheet(book, "Завеса по GRD", section_labels + ("O/F смеси", "T газа, К", "Доля восстановления",
+                     "Расход в тракте, кг/с", "Конвективный поток, Вт/м²"),
+                     ((row["i"], row["x_m"], row["cooling_section"], row["film_mixture_ratio"],
+                       row["film_gas_T_K"], row["film_convective_factor"], row["coolant_mass_flow_kg_s"],
+                       row["convective_heat_flux_W_m2"]) for row in rows))
 
     annular = "annular_gap_m" in rows[0]
     corrugated = "corrugation_wave_pitch_m" in rows[0]

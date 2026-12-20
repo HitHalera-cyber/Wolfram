@@ -174,12 +174,8 @@ FORM = (
         )),
         ("Жидкая завеса", NEAR_WALL_PATH, (
             Field("film_enabled", "Включить завесу", bool, default=False),
-            Field("film_x_m", "Координата ввода x, м", required=False),
-            Field("film_mass_flow_kg_s", "Расход на завесу, кг/с", required=False),
-            Field("film_destruction_temperature_k", "Температура разрушения плёнки, К", required=False),
-            Field("film_enthalpy_rise_j_kg", "Нагрев и разрушение плёнки, кДж/кг", required=False, scale=1000),
-            Field("film_stability", "Коэффициент устойчивости плёнки", required=False),
-            Field("film_recovery_length_m", "Длина восстановления конвекции, м", required=False),
+            Field("film_section", "Номер сечения ввода · пусто для автовыбора", int, required=False),
+            Field("film_propellant_percent", "Расход на завесу, % от общего расхода", required=False),
         )),
         ("Излучение", "radiation", (
             Field("wall_emissivity", "Степень черноты стенки ε_ст"),
@@ -698,6 +694,9 @@ class DesktopApp:
                     self.film_readout = tk.StringVar()
                     ttk.Label(group, textvariable=self.film_readout, wraplength=310,
                               style="Form.TLabel").grid(row=len(fields), columnspan=2, sticky="w", pady=(8, 0))
+                    self.film_reset_location = ttk.Button(group, text="Сбросить координату из TOML",
+                                                          command=self.reset_film_location)
+                    self.film_reset_location.grid(row=len(fields) + 1, columnspan=2, sticky="w")
                     for key in ("film_enabled", *FILM_FIELDS):
                         self.fields[f"{NEAR_WALL_PATH}.{key}"][1].trace_add("write", self.refresh_film_controls)
                     self.refresh_film_controls()
@@ -1058,7 +1057,21 @@ class DesktopApp:
         for key in FILM_FIELDS:
             widget = self.fields[f"{NEAR_WALL_PATH}.{key}"][3]
             widget.configure(state="normal" if enabled else "disabled")
-        self.film_readout.set("Доли и остаток расхода появятся после расчёта." if enabled else "")
+        layer = table_at(self.document, NEAR_WALL_PATH)
+        section = self.fields[f"{NEAR_WALL_PATH}.film_section"][1].get().strip()
+        coordinate = layer.get("film_x_m")
+        if enabled and coordinate is not None and not section:
+            self.film_reset_location.grid()
+            self.film_readout.set(f"В TOML сохранён ввод при x = {coordinate:g} м. "
+                                  "Введи номер сечения или сбрось координату для автовыбора.")
+        else:
+            self.film_reset_location.grid_remove()
+            self.film_readout.set("GRD рекомендует 0,5–2%. Расход в кг/с и длина плёнки появятся после расчёта."
+                                  if enabled else "")
+
+    def reset_film_location(self):
+        table_at(self.document, NEAR_WALL_PATH).pop("film_x_m", None)
+        self.refresh_film_controls()
 
     def draft(self, *, validate=True):
         document = copy.deepcopy(self.document)
@@ -1087,6 +1100,8 @@ class DesktopApp:
         layer = table_at(document, NEAR_WALL_PATH)
         if layer is not None:
             layer["excess_component"] = NEAR_WALL_EXCESS[self.near_wall_excess.get()]
+            if "film_section" in layer:
+                layer.pop("film_x_m", None)
         if validate:
             validate_config(document.unwrap())
         return document
@@ -1328,7 +1343,9 @@ class DesktopApp:
     def show_results(self, result):
         self.result = result
         if self.film_readout is not None and self.fields[FILM_FLAG][1].get() and result.film is not None:
-            self.film_readout.set("По последнему расчёту. " + result.film.summary())
+            film = result.film
+            self.film_readout.set(f"Ввод в сечении № {film.injection_section}, x = {film.injection_x_m:.4f} м. "
+                                  f"Плёнка {film.liquid_length_m * 1000:.1f} мм. {film.summary()}")
         self.result_cards["sections"].set(str(len(result.rows)))
         temperature = max((row.get("wall_gas_side_T_K", 0) for row in result.rows), default=0)
         self.result_cards["wall"].set(f"{temperature:.1f} К" if result.thermal else "—")

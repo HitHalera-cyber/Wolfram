@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from Soplo_Table import DATA_DIR, TABLE_FILENAME
 from sections.config import DEFAULT_NEAR_WALL_PROFILE, NEAR_WALL_PROFILES, validate_config
 from sections.coolant_flow import select_coolant, solve_coolant
-from sections.film import FilmResult, apply_liquid_film, insert_film_station
+from sections.film import FilmResult, apply_grd_film, apply_liquid_film, insert_film_station, uses_grd_film
 from sections.cooling import (
     AnnularPassage, CorrugatedInsert, RectangularRibs,
     add_coolant_inlet, add_cooling_geometry, add_split_coolant_inlets, coolant_paths, section_boundaries,
@@ -112,7 +112,7 @@ def _calculate_geometry(config, *, include_radiation=False):
             passage = passage_class.from_config(cooling, throat_diameter)
             contour = passage.mark_pitch_transitions(contour)
         layer = cooling.get("near_wall_layer", {})
-        if layer.get("film_enabled"):
+        if layer.get("film_enabled") and "film_x_m" in layer:
             contour = insert_film_station(contour, layer["film_x_m"])
     rows = make_sections(
         contour, None, None, chamber.temperature_k, chamber.pressure_pa,
@@ -169,6 +169,7 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
     circuits = ()
     chamber_radiative_flux = None
     film = None
+    film_states = None
     cooling = config.get("cooling")
     inlet = cooling.get("inlet") if cooling is not None else None
     flow_settings = cooling.get("flow") if cooling is not None else None
@@ -215,7 +216,7 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
                     from sections.near_wall import add_layer_balance
 
                     return add_layer_balance(path, thermal, layer, chamber, mass_flow, heat_capacity,
-                                             wall_cp=wall_cp, core_wall_cp=core_wall_cp)
+                                             wall_cp=wall_cp, core_wall_cp=core_wall_cp, film_states=film_states)
                 return add_thermal_balance(path, thermal, mass_flow, heat_capacity, chamber.temperature_k)
 
             name = source.get("coolant_circuit", "")
@@ -248,9 +249,13 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
         else:
             circuit = solve_circuit(rows, coolant_flow)
             if layer is not None and layer.get("film_enabled"):
-                film = apply_liquid_film(rows, layer, coolant_flow, chamber.mass_flow_kg_s)
+                if uses_grd_film(layer):
+                    film, film_states = apply_grd_film(rows, layer, coolant_flow, coolant_name,
+                                                        config["operating"], chamber, limits)
+                else:
+                    film = apply_liquid_film(rows, layer, coolant_flow, chamber.mass_flow_kg_s, limits)
                 circuit = solve_circuit(rows, coolant_flow)
-                injection = next(row for row in rows if row["x_m"] == film.injection_x_m)
+                injection = rows[film.injection_section - 1]
                 if injection["coolant_pressure_pa"] <= injection["p_Pa"]:
                     raise ValueError("Давление охладителя в сечении ввода завесы должно быть выше давления газа.")
             coolant_loss = circuit.friction_loss_pa
@@ -335,9 +340,23 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
     if thermal is not None and layer is not None:
         profile = layer.get("profile", DEFAULT_NEAR_WALL_PROFILE)
         method_notes.append(("Модель пристенка", NEAR_WALL_PROFILES[profile]))
-    if film is not None:
+    if film is not None and film.stability is not None:
+        method_notes.append(("Жидкая завеса · GRD §4.3",
+                             f"Ввод в сечении № {film.injection_section}, x = {film.injection_x_m:g} м. "
+                             f"Длина плёнки {film.liquid_length_m:.4f} м, "
+                             f"Re = {film.film_reynolds:.0f}, устойчивость {film.stability:.3f}. "
+                             "После плёнки состав рассчитывается по GRD, свойства газа — RocketCEA."))
+        method_notes.append(("Параметры перемешивания",
+                             f"Доля пристенка {film.layer_percent:g}%, K = {film.mixing_coefficient:g}, "
+                             f"толщина слоя {film.layer_thickness_m * 1000:g} мм, O/F после перемешивания "
+                             f"{film.mixed_ratio:.4f}. {film.summary()}"))
+        if not 0.5 <= film.propellant_percent <= 2:
+            method_notes.append(("Расход завесы",
+                                 "Вариант вне рекомендуемого в §4.3 диапазона 0,5–2% общего расхода."))
+    elif film is not None:
         method_notes.append(("Жидкая завеса · теплообмен",
-                             f"Ввод x = {film.injection_x_m:g} м, длина плёнки {film.liquid_length_m:.4f} м. "
+                             f"Ввод в сечении № {film.injection_section}, x = {film.injection_x_m:g} м. "
+                             f"Длина плёнки {film.liquid_length_m:.4f} м. "
                              "На плёнке сохраняется излучение. За плёнкой конвекция восстанавливается "
                              "линейно на заданной длине. Термохимия перемешивания не рассчитывается."))
     if rows[0].get("convection_B_extrapolated"):

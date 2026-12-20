@@ -149,7 +149,8 @@ def _fill_section_tables(tables, result, config, selected, throat, paths):
         node.text = ("Температура газа", "К")[row_index] if row_index < 2 else ""
         row.append(cell)
     _fill_table(temperatures, 2, [
-        (r["i"], r["x_m"], r.get("wall_gas_side_T_K"), r.get("near_wall_layer_T_K", layer_temperature))
+        (r["i"], r["x_m"], r.get("wall_gas_side_T_K"),
+         r.get("film_gas_T_K") or r.get("near_wall_layer_T_K", layer_temperature))
         for r in selected
     ])
     _fill_table(tables[7], 2, [
@@ -223,6 +224,17 @@ def _fill_inputs(tables, result, config, throat):
     ]
     if "profile" in layer:
         extra_inputs.append(("Модель пристенка", "—", NEAR_WALL_PROFILES[layer["profile"]]))
+    if result.film is not None:
+        film = result.film
+        method = "§4.3 GRD" if film.stability is not None else "упрощённая модель"
+        extra_inputs.extend((
+            ("Жидкая завеса", "—", method),
+            ("Сечение ввода завесы", "№", film.injection_section),
+            ("Координата ввода завесы, м", "x", film.injection_x_m),
+            ("Расход на завесу, кг/с", "ṁ", film.mass_flow_kg_s),
+            ("Расход в тракте после отбора, кг/с", "ṁ", film.remaining_flow_kg_s),
+            ("Длина жидкой плёнки, м", "l", film.liquid_length_m),
+        ))
     for label, symbol, value in extra_inputs:
         row = deepcopy(input_rows[1])
         for item in row.iter():

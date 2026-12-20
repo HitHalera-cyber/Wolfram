@@ -4,6 +4,7 @@ import math
 import tomllib
 
 from .custom_components import component_card
+from .film import uses_grd_film
 
 
 DEFAULT_NEAR_WALL_PROFILE = "core_at_throat"
@@ -12,8 +13,10 @@ NEAR_WALL_PROFILES = {
     "layer_at_throat": "До горла, переход за горлом",
     "layer_to_exit": "До среза сопла",
 }
-FILM_FIELDS = ("film_x_m", "film_mass_flow_kg_s", "film_destruction_temperature_k",
-               "film_enthalpy_rise_j_kg", "film_stability", "film_recovery_length_m")
+FILM_FIELDS = ("film_section", "film_propellant_percent")
+LEGACY_FILM_FIELDS = ("film_mass_flow_kg_s", "film_destruction_temperature_k",
+                      "film_enthalpy_rise_j_kg", "film_stability", "film_recovery_length_m")
+GRD_FILM_PARAMETERS = ("film_layer_percent", "film_mixing_coefficient", "film_layer_thickness_m")
 
 
 def _fields(table, path, *, numbers="", strings="", integers="", booleans="", arrays="",
@@ -151,13 +154,30 @@ def validate_config(config):
             choices = ", ".join(NEAR_WALL_PROFILES)
             raise ValueError(f"В cooling.near_wall_layer.profile выбери одно из значений: {choices}.")
         layer_path = "cooling.near_wall_layer"
-        _fields(layer, layer_path, optional_booleans="film_enabled", optional_numbers=" ".join(FILM_FIELDS))
+        _fields(layer, layer_path, optional_booleans="film_enabled",
+                optional_numbers=" ".join(("film_x_m", "film_propellant_percent",
+                                           *LEGACY_FILM_FIELDS, *GRD_FILM_PARAMETERS)))
+        if "film_section" in layer:
+            _fields(layer, layer_path, integers="film_section")
+            if layer["film_section"] < 2:
+                raise ValueError("Для отбора на завесу укажи номер внутреннего сечения, начиная с № 2.")
+            if "film_x_m" in layer:
+                raise ValueError("Для завесы задай либо номер сечения film_section, либо координату film_x_m.")
         if layer.get("film_enabled"):
-            _fields(layer, layer_path, numbers=" ".join(FILM_FIELDS))
-            if layer["film_x_m"] < 0 or any(layer[key] <= 0 for key in FILM_FIELDS[1:]):
-                raise ValueError("Координата завесы должна быть неотрицательной, остальные параметры — положительными.")
-            if layer["film_stability"] > 1:
-                raise ValueError("Коэффициент устойчивости жидкой плёнки должен быть не больше 1.")
+            if layer.get("film_x_m", 0) < 0:
+                raise ValueError("Координата завесы должна быть неотрицательной.")
+            if uses_grd_film(layer):
+                _fields(layer, layer_path, numbers="film_propellant_percent")
+                if not 0 < layer["film_propellant_percent"] < 100:
+                    raise ValueError("Доля расхода на завесу должна быть больше 0 и меньше 100%.")
+                if any(layer.get(key, 1) <= 0 for key in GRD_FILM_PARAMETERS):
+                    raise ValueError("Параметры перемешивания завесы должны быть положительными.")
+                if layer.get("film_layer_percent", 0) >= 100 - layer["film_propellant_percent"]:
+                    raise ValueError("Суммарная доля пристенка и завесы должна быть меньше 100%.")
+            else:
+                _fields(layer, layer_path, numbers=" ".join(LEGACY_FILM_FIELDS))
+                if any(layer[key] <= 0 for key in LEGACY_FILM_FIELDS) or layer["film_stability"] > 1:
+                    raise ValueError("Параметры прежней модели завесы должны быть положительными, устойчивость — до 1.")
             if not inlet or inlet.get("dual_feed") or flow is None or cooling.get("thermal") is None:
                 raise ValueError("Для жидкой завесы нужны тепловой баланс и один контур с подачей охладителя.")
             if flow.get("component", "fuel") != "fuel" or layer.get("excess_component", "fuel") != "fuel":

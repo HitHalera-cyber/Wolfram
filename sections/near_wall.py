@@ -33,7 +33,8 @@ def load_b_curve(gamma):
     return coefficient
 
 
-def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity, *, wall_cp=None, core_wall_cp=None):
+def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity, *, wall_cp=None, core_wall_cp=None,
+                      film_states=None):
     temperature, cp_gas, gas_constant, viscosity, prandtl, nonisobaric, conductivity = (
         layer["temperature_k"], layer["cp_gas_j_kg_k"],
         layer["gas_constant_j_kg_k"], layer["viscosity_pa_s"], layer["prandtl"],
@@ -45,7 +46,7 @@ def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity, *, w
     )):
         raise ValueError("Параметры пристеночного слоя, расход и теплоёмкость должны быть положительными.")
     # The RocketCEA gas thermodynamic fits start at 200 K.
-    minimum_wall_temperature = 0.0 if wall_cp is None else 200.0
+    minimum_wall_temperature = 200.0 if wall_cp is not None or film_states else 0.0
     if wall_cp is None:
         cp_wall = layer["cp_at_wall_j_kg_k"]
         if not math.isfinite(cp_wall) or cp_wall <= 0:
@@ -70,6 +71,7 @@ def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity, *, w
         transition_start = next(x for x, _, label in chamber.contour if label == "начало сужения")
         transition_end = throat_x
     gas_factors = {}
+    film_states = film_states or {}
     for row in rows:
         weight = 0.0
         if profile != "layer_to_exit":
@@ -81,6 +83,8 @@ def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity, *, w
         gas_factors[row["i"]] = (
             2.065 * viscosity**0.15 / (gas_constant * local_temperature)**0.425, weight,
         )
+        if row["i"] in film_states:
+            row["film_gas_T_K"] = film_states[row["i"]].temperature_k
 
     model = mode.get("convection_model", "4.4")
     if model not in ("4.2", "4.4"):
@@ -112,7 +116,17 @@ def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity, *, w
                          else min(relative_wall_temperature, 1.0))
         b = b_curve(b_temperature) if b_curve is not None else constant_b
         s_factor, core_weight = gas_factors[row["i"]]
-        if core_wall_cp is None or core_weight == 0:
+        gas = film_states.get(row["i"])
+        gas_temperature = row["near_wall_layer_T_K"]
+        local_cp_gas = cp_gas
+        s_wall_temperature = relative_wall_temperature
+        if gas is not None:
+            gas_temperature = gas.temperature_k
+            cp_at_wall = gas.heat_capacity(wall_temperature)
+            local_cp_gas = gas.heat_capacity(gas_temperature)
+            s_factor = 2.065 * gas.viscosity_pa_s**0.15 / (gas.gas_constant * gas_temperature)**0.425
+            s_wall_temperature = wall_temperature / gas_temperature
+        elif core_wall_cp is None or core_weight == 0:
             cp_at_wall = wall_cp(wall_temperature)
         elif core_weight == 1:
             cp_at_wall = core_wall_cp(wall_temperature)
@@ -120,11 +134,11 @@ def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity, *, w
             cp_at_wall = (
                 (1 - core_weight) * wall_cp(wall_temperature) + core_weight * core_wall_cp(wall_temperature)
             )
-        cp_mean = (cp_gas + cp_at_wall) / 2
+        cp_mean = (local_cp_gas + cp_at_wall) / 2
         s_per_kelvin = s_factor * cp_mean / (
-            (1 + relative_wall_temperature)**0.595 * (3 + relative_wall_temperature)**0.15
+            (1 + s_wall_temperature)**0.595 * (3 + s_wall_temperature)**0.15
         )
-        delta_temperature = row["near_wall_layer_T_K"] - wall_temperature
+        delta_temperature = gas_temperature - wall_temperature
         velocity_factor = 1 - row["beta"]**2
         if full:
             phi1, _ = profile_functions(row, relative_wall_temperature)
@@ -134,8 +148,12 @@ def add_layer_balance(rows, mode, layer, chamber, mass_flow, heat_capacity, *, w
                 integral = profile_integrals[rows[1]["i"]]
             velocity_factor = phi1 / integral**0.15
         alpha = b * velocity_factor * q_factor * s_per_kelvin / row["D_over_D_throat"]**1.82
-        convective_flux = alpha * delta_temperature * row.get("film_convective_factor", 1.0)
-        return b, s_per_kelvin * delta_temperature, alpha, convective_flux, cp_at_wall
+        film_factor = row.get("film_convective_factor", 1.0)
+        convective_flux = alpha * delta_temperature * film_factor
+        s_value = s_per_kelvin * delta_temperature
+        if "film_mixture_ratio" in row:
+            s_value *= film_factor
+        return b, s_value, alpha, convective_flux, cp_at_wall
 
     # Initialize the wall field using the local profile factor.
     full = False
@@ -204,7 +222,8 @@ def _march(rows, evaluate, conductivity, mass_flow, heat_capacity,
 
         if base_temperature <= 0:
             raise ValueError("Тепловой баланс вышел за пределы положительных температур.")
-        low, high = sorted((base_temperature, row["near_wall_layer_T_K"]))
+        gas_temperature = row.get("film_gas_T_K") or row["near_wall_layer_T_K"]
+        low, high = sorted((base_temperature, gas_temperature))
         if low < minimum_wall_temperature:
             low = minimum_wall_temperature
             if high < low or residual(low) > 0:

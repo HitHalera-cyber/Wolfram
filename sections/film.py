@@ -1,8 +1,24 @@
-"""First approximation of a liquid film with empirical recovery after gasification."""
+"""Liquid fuel film cooling, including the two-zone method of GRD §4.3."""
 
 from bisect import bisect_left
 from dataclasses import dataclass
 import math
+
+FIGURE_7 = (
+    (0, 1.0), (250, .968), (500, .908), (750, .837), (1000, .779),
+    (1250, .735), (1500, .697), (1750, .666), (2000, .642), (2500, .601),
+    (3000, .565), (3500, .541), (4000, .525), (4500, .510), (5000, .505),
+)
+# GRD Table A.5.2, saturation pressure in MPa for T-1 kerosene.
+KEROSENE_SATURATION = (
+    (.0001, 233), (.0002, 253), (.0003, 273), (.0004, 293), (.001, 313),
+    (.002, 333), (.027, 353), (.041, 373), (.057, 393), (.078, 413),
+    (.104, 433), (.139, 453), (.185, 473), (.22, 533),
+)
+
+
+def uses_grd_film(layer):
+    return "film_propellant_percent" in layer or "film_mass_flow_kg_s" not in layer
 
 
 @dataclass(frozen=True)
@@ -11,8 +27,15 @@ class FilmResult:
     propellant_percent: float
     coolant_percent: float
     remaining_flow_kg_s: float
+    injection_section: int
     injection_x_m: float
     liquid_length_m: float
+    stability: float | None = None
+    film_reynolds: float | None = None
+    layer_percent: float | None = None
+    mixing_coefficient: float | None = None
+    layer_thickness_m: float | None = None
+    mixed_ratio: float | None = None
 
     def summary(self):
         return (f"{self.mass_flow_kg_s:.2f} кг/с на завесу "
@@ -36,10 +59,148 @@ def insert_film_station(contour, injection_x):
     return [*contour[:index], (injection_x, radius, "ввод завесы"), *contour[index:]]
 
 
-def apply_liquid_film(rows, layer, coolant_flow, total_flow):
+def film_injection(rows, layer, limits):
+    if "film_section" in layer:
+        section = layer["film_section"]
+        if not 2 <= section < len(rows):
+            raise ValueError(f"Ввод завесы возможен во внутренних сечениях от № 2 до № {len(rows) - 1}.")
+        return rows[section - 1]
+    if "film_x_m" in layer:
+        return next(row for row in rows if row["x_m"] == layer["film_x_m"])
+    if limits is None:
+        raise ValueError("Для автоматического выбора сечения завесы задай предел огневой стенки.")
+    first = next((index for index, row in enumerate(rows)
+                  if row["wall_gas_side_T_K"] > limits["wall_gas_max_k"]), None)
+    if first is None:
+        raise ValueError("Без завесы огневая стенка в пределах. Для пробного расчёта задай координату ввода.")
+    if first < 2:
+        raise ValueError("Перегрев начинается у головки. В тракте нет предшествующего сечения для отбора.")
+    return rows[first - 1]
+
+
+def stability_from_figure_7(reynolds):
+    if not 0 <= reynolds <= FIGURE_7[-1][0]:
+        raise ValueError(f"Re плёнки = {reynolds:.0f} вне диапазона рис. 7 (0–5000). Уточни расход или свойства.")
+    for (lo, eta_lo), (hi, eta_hi) in zip(FIGURE_7, FIGURE_7[1:]):
+        if reynolds <= hi:
+            return eta_lo + (eta_hi - eta_lo) * (reynolds - lo) / (hi - lo)
+
+
+def _kerosene_destruction(pressure_pa):
+    from .coolant_properties import CRITICAL_TEMPERATURE_K
+
+    pressure_mpa = pressure_pa / 1e6
+    if pressure_mpa > 4.02:
+        return CRITICAL_TEMPERATURE_K["Kerosene"], 0.0
+    if not KEROSENE_SATURATION[0][0] <= pressure_mpa <= KEROSENE_SATURATION[-1][0]:
+        raise ValueError(f"Для докритического давления {pressure_mpa:g} МПа в табл. А.5.2 "
+                         "нет температуры насыщения керосина Т-1.")
+    for (lo, t_lo), (hi, t_hi) in zip(KEROSENE_SATURATION, KEROSENE_SATURATION[1:]):
+        if pressure_mpa <= hi:
+            return t_lo + (t_hi - t_lo) * (pressure_mpa - lo) / (hi - lo), 343e3
+
+
+def _gas_mixing(rows, injection, liquid_length, layer, operating, chamber, film_flow):
+    from .near_wall_cea import frozen_wall_gas
+
+    thrust_tonnes_force = operating["vacuum_thrust_n"] / 9806.65
+    default_layer_percent = 3.5 if thrust_tonnes_force > 10 else 7.5 if thrust_tonnes_force >= .16 else 12.5
+    layer_percent = layer.get("film_layer_percent", default_layer_percent)
+    mixing_k = layer.get("film_mixing_coefficient", .00125)
+    thickness = layer.get("film_layer_thickness_m", .0175)
+    layer_flow = chamber.mass_flow_kg_s * layer_percent / 100
+    strength = mixing_k * layer_flow / film_flow
+    initial_ratio = layer["mixture_ratio"]
+    mixed_ratio = initial_ratio / (1 + (1 + initial_ratio) * film_flow / layer_flow)
+    distance = 0.0
+    stations = []
+    for row in rows[injection["i"] - 1:]:
+        stations.append((row, distance - liquid_length))
+        distance += row["ds_to_next_m"] or 0
+
+    states = {}
+    mixed_stations = [(row, s) for row, s in stations if s > 0]
+    for row, s in stations:
+        row["film_convective_factor"] = 0.0 if s <= 0 else 1.0
+        row["film_mixture_ratio"] = 0.0 if s <= 0 else ""
+    if mixed_stations:
+        gas = frozen_wall_gas(operating)
+        first_ratio = .2 * chamber.stoichiometric_ratio
+        # GRD starts the thermochemical model around alpha = 0.2 or at
+        # a richer region's first gas-only state if condensed species persist.
+        condensed_limit = 5e-6
+        if mixed_ratio <= first_ratio or gas(mixed_ratio).condensed_mass_fraction > condensed_limit:
+            raise ValueError(f"Завеса по GRD: при предельном O/F = {mixed_ratio:.4f} "
+                             "нет применимого однофазного газового участка для §4.3.")
+        if gas(first_ratio).condensed_mass_fraction > condensed_limit:
+            low, high = first_ratio, mixed_ratio
+            for _ in range(24):
+                middle = (low + high) / 2
+                if gas(middle).condensed_mass_fraction > condensed_limit:
+                    low = middle
+                else:
+                    high = middle
+            first_ratio = high
+        if first_ratio >= mixed_ratio:
+            raise ValueError("Однофазный газовый участок завесы не определён по §4.3.")
+        first_distance = thickness * math.sqrt(-math.log1p(-first_ratio / mixed_ratio) / strength)
+        for row, s in mixed_stations:
+            ratio = -mixed_ratio * math.expm1(-strength * (s / thickness)**2)
+            row["film_mixture_ratio"] = ratio
+            row["film_convective_factor"] = min(1.0, s / first_distance)
+            properties = gas(max(first_ratio, ratio))
+            if properties.condensed_mass_fraction > condensed_limit:
+                raise ValueError(f"RocketCEA обнаружила конденсированную фазу в газе завесы при O/F = {ratio:.4f}.")
+            states[row["i"]] = properties
+    return states, (layer_percent, mixing_k, thickness, mixed_ratio)
+
+
+def apply_grd_film(rows, layer, coolant_flow, coolant_name, operating, chamber, limits):
+    from .coolant_properties import appendix_properties
+
+    if coolant_name.strip().casefold() != "kerosene" or coolant_name in operating.get("custom_components", {}):
+        raise ValueError("Завеса по GRD сейчас использует свойства керосина Т-1 из приложения А.5.")
+    injection = film_injection(rows, layer, limits)
+    if not 1 < injection["coolant_flow_order"] < len(rows):
+        raise ValueError("Отбор на завесу должен быть внутри тракта, между подачей и выходом.")
+    film_flow = chamber.mass_flow_kg_s * layer["film_propellant_percent"] / 100
+    remaining = coolant_flow - film_flow
+    if remaining <= 0:
+        raise ValueError("Расход на завесу должен быть меньше расхода охладителя в тракте.")
+    initial_temperature = injection["coolant_T_K"]
+    destruction_temperature, latent_heat = _kerosene_destruction(injection["p_Pa"])
+    mean_temperature = (initial_temperature + destruction_temperature) / 2
+    pressure = injection["coolant_pressure_pa"]
+    try:
+        cp = appendix_properties("Kerosene", mean_temperature, pressure)["specific_heat_j_kg_k"]
+        viscosity = appendix_properties("Kerosene", initial_temperature, pressure)["viscosity_pa_s"]
+    except ValueError as error:
+        raise ValueError(f"Свойства плёнки по GRD · {error}") from error
+    perimeter = math.pi * injection["D_m"]
+    reynolds = film_flow / (perimeter * viscosity)
+    stability = stability_from_figure_7(reynolds)
+    q_film = injection["gas_alpha_W_m2_K"] * (injection["near_wall_layer_T_K"] - destruction_temperature)
+    if q_film <= 0 or initial_temperature >= destruction_temperature:
+        raise ValueError("В выбранном сечении нет условий для расчёта длины жидкой плёнки по GRD.")
+    enthalpy_rise = cp * (destruction_temperature - initial_temperature) + latent_heat
+    length = stability * film_flow * enthalpy_rise / (perimeter * q_film)
+    for row in rows:
+        row["film_convective_factor"] = 1.0
+        row["film_mixture_ratio"] = ""
+        row["film_gas_T_K"] = ""
+        row["coolant_mass_flow_kg_s"] = (
+            remaining if row["coolant_flow_order"] >= injection["coolant_flow_order"] else coolant_flow
+        )
+    states, mixing = _gas_mixing(rows, injection, length, layer, operating, chamber, film_flow)
+    result = FilmResult(film_flow, layer["film_propellant_percent"], 100 * film_flow / coolant_flow,
+                        remaining, injection["i"], injection["x_m"], length, stability, reynolds, *mixing)
+    return result, states
+
+
+def apply_liquid_film(rows, layer, coolant_flow, total_flow, limits):
     """Set one mass takeoff in coolant order and one film profile in gas order."""
-    injection_x = layer["film_x_m"]
-    injection = next(row for row in rows if row["x_m"] == injection_x)
+    injection = film_injection(rows, layer, limits)
+    injection_x = injection["x_m"]
     film_flow = layer["film_mass_flow_kg_s"]
     remaining_flow = coolant_flow - film_flow
     if remaining_flow <= 0:
@@ -72,4 +233,4 @@ def apply_liquid_film(rows, layer, coolant_flow, total_flow):
             if row["x_m"] >= injection_x else 1.0
         )
     return FilmResult(film_flow, 100 * film_flow / total_flow, 100 * film_flow / coolant_flow,
-                      remaining_flow, injection_x, liquid_length)
+                      remaining_flow, injection["i"], injection_x, liquid_length)
