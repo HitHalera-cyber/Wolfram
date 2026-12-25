@@ -13,6 +13,8 @@ from collections.abc import MutableMapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
+from queue import Empty, SimpleQueue
+from threading import Event
 from tkinter import filedialog, messagebox, ttk
 
 import tomlkit
@@ -100,7 +102,6 @@ FORM = (
             Field("vacuum_thrust_n", "Тяга в пустоте P_п, Н"),
             Field("chamber_pressure_pa", "Давление в камере p_кс, МПа", scale=1e6),
             Field("exit_pressure_pa", "Давление на срезе pₐ, МПа", scale=1e6),
-            Field("use_directive_core", "Использовать параметры ядра из варианта", bool, default=True),
             Field("mixture_ratio", "Фиксированное K_m (по желанию)", required=False),
         )),
     )),
@@ -147,7 +148,6 @@ FORM = (
             Field("properties_source", "Источник свойств",
                   choices={"Приложение А": "appendix_a", "Постоянные значения": "constant", "CoolProp": "coolprop"},
                   default="Постоянные значения"),
-            Field("extrapolate_kerosene", "Экспериментальная экстраполяция керосина", bool, default=True),
             Field("rib_conductivity_w_m_k", "Теплопроводность рёбер λ_р, Вт/(м·К)"),
             Field("roughness_mm", "Абсолютная шероховатость Δ, мм"),
         )),
@@ -220,13 +220,16 @@ def table_at(document, path):
     return table
 
 
-def run_desktop_calculation(config, *, output_dir, config_path):
+def run_desktop_calculation(config, *, output_dir, config_path, on_kerosene_extrapolation=None):
     # Load the native calculation libraries only after the window can report failures.
     from calculation import run_calculation
 
     files = dict(config["files"])
     files.pop("word_report", None)
-    return run_calculation(dict(config, files=files), output_dir=output_dir, config_path=config_path)
+    return run_calculation(
+        dict(config, files=files), output_dir=output_dir, config_path=config_path,
+        on_kerosene_extrapolation=on_kerosene_extrapolation,
+    )
 
 
 def write_calculation_error():
@@ -279,6 +282,8 @@ class DesktopApp:
         self.document = load_variant(self.source_path)
         self.saved_text = tomlkit.dumps(self.document)
         self.executor = ThreadPoolExecutor(max_workers=1)
+        self.calculation_warnings = SimpleQueue()
+        self.warning_acknowledged = Event()
         self.job = None
         self.preview_job = False
         self.propellants = self.load_propellants()
@@ -580,6 +585,10 @@ class DesktopApp:
             tk.Label(card, textvariable=value, font=(FONT, 17, "bold"), bg=PANEL, fg=INK).pack(anchor="w")
 
         self.circuit_lines = ttk.Label(self.results, justify="left")
+        self.extrapolation_details = ttk.Label(self.results, justify="left", foreground="#efadb2")
+        self.results.bind("<Configure>", lambda event: self.extrapolation_details.configure(
+            wraplength=max(1, event.width - 24)
+        ), add="+")
         columns = ("name", "value", "limit", "section", "status")
         self.checks = ttk.Treeview(self.results, columns=columns, show="headings", height=7)
         for column, title, width in zip(columns, (
@@ -641,8 +650,6 @@ class DesktopApp:
                 group.columnconfigure(1, weight=1)
                 column_rows[index] += len(fields) + 1
                 for row, field in enumerate(fields):
-                    if path == "operating" and field.key == "use_directive_core" and "core" not in table:
-                        continue
                     value = table.get(field.key)
                     initial = field.display(value) if value is not None else field.default
                     if path == "cooling.flow" and field.key == "component_flow_fraction" and value is None:
@@ -924,11 +931,7 @@ class DesktopApp:
         self.busy_buttons.append(button)
 
     def build_core_readout(self, parent):
-        frame = ttk.LabelFrame(parent, style="Section.TLabelframe", padding=12)
-        self.core_readout = frame
-        self.refresh_core_source()
-        if "operating.use_directive_core" in self.fields:
-            self.fields["operating.use_directive_core"][1].trace_add("write", self.refresh_core_source)
+        frame = ttk.LabelFrame(parent, text="Параметры ядра · RocketCEA", style="Section.TLabelframe", padding=12)
         frame.pack(fill="x")
         frame.columnconfigure(1, weight=1)
         for row, (key, label, _) in enumerate(CORE_OUTPUTS):
@@ -940,20 +943,9 @@ class DesktopApp:
             )
         self.add_preview_button(parent, "Рассчитать ядро")
 
-    def refresh_core_source(self, *_):
-        source_field = self.fields.get("operating.use_directive_core")
-        directive = source_field is not None and source_field[1].get()
-        title = "Параметры ядра · из варианта" if directive else "Параметры ядра · RocketCEA"
-        self.core_readout.configure(text=title)
-        self.refresh_manual_fields()
-
     def refresh_manual_fields(self, *_):
-        source_field = self.fields.get("operating.use_directive_core")
-        directive = source_field is not None and source_field[1].get()
-        for key, (enabled, toggle) in self.manual_fields.items():
-            available = key != "operating.mixture_ratio" or not directive
-            toggle.configure(state="normal" if available else "disabled")
-            self.fields[key][3].configure(state="normal" if available and enabled.get() else "disabled")
+        for key, (enabled, _) in self.manual_fields.items():
+            self.fields[key][3].configure(state="normal" if enabled.get() else "disabled")
         length = self.manual_fields.get("geometry.cylindrical_length_m")
         if length is not None:
             self.fields["geometry.characteristic_length_m"][3].configure(
@@ -1283,10 +1275,17 @@ class DesktopApp:
         self.preview_job = False
         self.set_running(True)
         self.status.set("Выполняется расчёт…")
+        self.warning_acknowledged.clear()
         self.job = self.executor.submit(
             run_desktop_calculation, config, output_dir=folder, config_path=self.source_path,
+            on_kerosene_extrapolation=self.warn_kerosene_extrapolation,
         )
         self.root.after(70, self.poll_calculation)
+
+    def warn_kerosene_extrapolation(self, message):
+        # Tk dialogs must run on the UI thread. Pause the worker until it closes.
+        self.calculation_warnings.put(message)
+        self.warning_acknowledged.wait()
 
     def set_running(self, running):
         self.ui_running = running
@@ -1302,6 +1301,15 @@ class DesktopApp:
             button.configure(state="disabled" if running else "normal")
 
     def poll_calculation(self):
+        try:
+            warning = self.calculation_warnings.get_nowait()
+        except Empty:
+            pass
+        else:
+            try:
+                messagebox.showwarning("Экстраполяция свойств керосина", warning, parent=self.root)
+            finally:
+                self.warning_acknowledged.set()
         if not self.job.done():
             self.root.after(70, self.poll_calculation)
             return
@@ -1324,10 +1332,10 @@ class DesktopApp:
         self.show_results(result)
         if result.coolant_supply_insufficient:
             self.status.set("Давления подачи недостаточно для заданного расхода охладителя.")
-        elif any(row.get("coolant_properties_extrapolated") for row in result.rows):
-            self.status.set("Расчёт оценочный: свойства керосина выше 533 К экстраполированы.")
+        elif result.extrapolation_notes:
+            self.status.set("Расчёт завершён с экстраполяцией · подробности в результатах")
         else:
-            self.status.set(result.chamber.nozzle_note or f"Расчёт завершён · {result.csv_path.parent}")
+            self.status.set(f"Расчёт завершён · {result.csv_path.parent}")
         self.notebook.select(self.results)
 
     def clear_results(self):
@@ -1336,6 +1344,7 @@ class DesktopApp:
         self.create_word_button.configure(state="disabled")
         self.outlet_caption.configure(text="Охладитель на выходе")
         self.circuit_lines.pack_forget()
+        self.extrapolation_details.pack_forget()
         self.refresh_film_controls()
         self.checks.delete(*self.checks.get_children())
         for value in self.result_cards.values():
@@ -1375,6 +1384,13 @@ class DesktopApp:
             self.circuit_lines.pack(anchor="w", pady=(0, 9), before=self.checks)
         else:
             self.circuit_lines.pack_forget()
+        if result.extrapolation_notes:
+            self.extrapolation_details.configure(text="\n".join(
+                f"Экстраполяция · {name}. {message}" for name, message in result.extrapolation_notes
+            ))
+            self.extrapolation_details.pack(fill="x", pady=(0, 9), before=self.checks)
+        else:
+            self.extrapolation_details.pack_forget()
         self.checks.delete(*self.checks.get_children())
         for check in result.checks:
             warning = check.first_exceeded is not None
@@ -1446,6 +1462,7 @@ class DesktopApp:
             return
         self.indicator.stop()
         self.toast.dismiss()
+        self.warning_acknowledged.set()
         self.executor.shutdown(wait=False)
         self.root.destroy()
 
@@ -1505,13 +1522,9 @@ def verify_packaged_app(directory):
             if table_at(app.draft(), NEAR_WALL_PATH)["profile"] != key:
                 raise RuntimeError("The near-wall profile was not saved to the draft TOML.")
         profile.set(initial_profile)
-        directive = app.fields.get("operating.use_directive_core")
-        initial_directive = directive is not None and directive[1].get()
         for key, text, expected in (("geometry.cylindrical_length_m", "0,28", 0.28),
                                     ("operating.mixture_ratio", "2,86", 2.86)):
             enabled, toggle = app.manual_fields[key]
-            if key == "operating.mixture_ratio" and initial_directive:
-                directive[3].invoke()
             _, variable, initial, entry, *_ = app.fields[key]
             path, _, name = key.rpartition(".")
             if not entry.instate(("disabled",)):
@@ -1524,8 +1537,6 @@ def verify_packaged_app(directory):
             if enabled.get() or name in table_at(app.draft(), path):
                 raise RuntimeError(f"{key} was retained after disabling it.")
             variable.set(initial)
-        if initial_directive:
-            directive[3].invoke()
         # Presentation smoke checks; the hidden window must not animate.
         if len(app.dock_buttons) != len(app.notebook.tabs()) or len(app.dock_buttons) != 6:
             raise RuntimeError("Horizon dock does not expose all pages.")
@@ -1545,8 +1556,6 @@ def verify_packaged_app(directory):
             raise RuntimeError("Horizon indicator left a timer running.")
         app.fields[WALL_CP_FLAG][1].set(True)
         app.fields[f"{NEAR_WALL_PATH}.temperature_k"][1].set("1500")
-        if "operating.use_directive_core" in app.fields:
-            app.fields["operating.use_directive_core"][3].invoke()
         app.geometry_config = app.draft().unwrap()
         result = run_desktop_calculation(app.geometry_config, output_dir=directory, config_path=source)
         wall_cp = {row["near_wall_cp_at_wall_J_kg_K"] for row in result.rows}

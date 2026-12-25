@@ -1,6 +1,7 @@
 """Calculate the chamber and gas properties along its contour in one run."""
 
 import argparse
+import sys
 import tomllib
 from pathlib import Path
 
@@ -17,7 +18,10 @@ def main():
     args = parser.parse_args()
     try:
         config = read_config(args.config)
-        result = run_calculation(config, output_dir=args.config.parent, config_path=args.config)
+        result = run_calculation(
+            config, output_dir=args.config.parent, config_path=args.config,
+            on_kerosene_extrapolation=lambda message: print(f"Внимание: {message}", file=sys.stderr, flush=True),
+        )
     except ImportError as error:
         parser.error(f"Установи зависимости: python -m pip install -r sections/requirements.txt. {error}")
     except tomllib.TOMLDecodeError as error:
@@ -39,8 +43,8 @@ def _print_result(result: CalculationResult):
     print(f"Ядро потока: T₀={chamber.temperature_k:.2f} К, k={chamber.gamma:.4f}, "
           f"R={chamber.gas_constant:.2f} Дж/(кг·К)")
     print(f"Диаметры горла и среза: {throat['D_m']:.4f} м и {rows[-1]['D_m']:.4f} м")
-    if chamber.nozzle_note:
-        print(chamber.nozzle_note)
+    for name, message in result.extrapolation_notes:
+        print(f"Экстраполяция · {name}. {message}")
     print(f"Записано сечений: {len(rows)}")
     if result.passage_type is not None:
         if result.passage_type == "corrugated":
@@ -79,15 +83,10 @@ def _print_result(result: CalculationResult):
         else:
             print(f"Пробный подогрев охладителя {heating}: {thermal.inlet_temperature_k:.2f} → "
                   f"{thermal.outlet_temperature_k:.2f} К, тепловая мощность {thermal.heat_w / 1e6:.3f} МВт")
-        if rows[0].get("convection_B_extrapolated"):
-            print(f"Коэффициент B: линейная экстраполяция рис. 4.4 для k={chamber.gamma:.4f}.")
     if result.head_note is not None:
         print(result.head_note)
     if result.chamber_radiative_flux_w_m2 is not None:
         print(f"Базовый лучистый поток в камере: {result.chamber_radiative_flux_w_m2 / 1e6:.3f} МВт/м²")
-        if rows[0]["radiation_h2o_beta_extrapolated"]:
-            print(f"Поправка H₂O: {rows[0]['radiation_h2o_beta']:.4f}, "
-                  f"линейная экстраполяция до {chamber.temperature_k:.0f} К.")
     for check in result.checks:
         if check is result.critical_check:
             status = "выше Tкр" if check.first_exceeded is not None else "не выше Tкр"

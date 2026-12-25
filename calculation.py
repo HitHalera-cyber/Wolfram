@@ -1,5 +1,6 @@
 """Run the calculation from a validated set of inputs and generate its reports."""
 
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -79,6 +80,7 @@ class CalculationResult(CalculationGeometry):
     word_path: Path | None = None
     method_notes: tuple[tuple[str, str], ...] = ()
     film: FilmResult | None = None
+    extrapolation_notes: tuple[tuple[str, str], ...] = ()
 
     @property
     def coolant_supply_insufficient(self):
@@ -137,13 +139,26 @@ def preview_geometry(config) -> CalculationGeometry:
     return geometry
 
 
-def run_calculation(config, *, output_dir, config_path=None) -> CalculationResult:
+def run_calculation(config, *, output_dir, config_path=None, on_kerosene_extrapolation=None) -> CalculationResult:
     """Calculate from a settings dictionary and write the configured CSV, XLSX and PNG.
 
     Relative report filenames are resolved under output_dir. Pass config_path
     when the settings came from a file, so a report cannot overwrite it.
     Input, dependency and file errors propagate to the caller.
+    The optional callback receives a warning before the first kerosene extrapolation.
     """
+    kerosene_extrapolation_used = False
+
+    def warn_kerosene_extrapolation(message):
+        nonlocal kerosene_extrapolation_used
+        if kerosene_extrapolation_used:
+            return
+        kerosene_extrapolation_used = True
+        if on_kerosene_extrapolation is None:
+            warnings.warn(message, stacklevel=2)
+        else:
+            on_kerosene_extrapolation(message)
+
     validate_config(config)
     output_dir = Path(output_dir).resolve()
     output = output_dir / config["files"]["output"]
@@ -228,6 +243,7 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
                 loss, result = solve_coolant(
                     path, passage, coolant_properties, flow_settings, mass_flow, coolant_name, supply,
                     solve_thermal, temperature_limit_k=coolant_limit,
+                    on_kerosene_extrapolation=warn_kerosene_extrapolation,
                 )
             except ValueError as error:
                 if name:
@@ -290,15 +306,17 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
             "по двум последним строкам приложения А. Результат оценочный, не подтверждает "
             "работоспособность или безопасность; нужны проверенные свойства для этих температур."
         )
+    elif kerosene_extrapolation_used:
+        extrapolation_note = "Свойства керосина экстраполировались на промежуточных итерациях."
+    extrapolation_notes = []
     method_notes = [
-        ("Газовый тракт", "Равновесный расчёт RocketCEA по сечениям с местным k."
-         if chamber.section_flow is not None else "Изоэнтропическая модель с заданным постоянным k."),
+        ("Газовый тракт", "Равновесный расчёт RocketCEA по сечениям с местным k."),
         ("Гидравлика", "§5.2 учитывает трение. Предел табл. 5.1 относится к давлению в камере."),
     ]
     if extrapolation_note:
-        method_notes.append(("Экстраполяция свойств керосина", extrapolation_note))
+        extrapolation_notes.append(("Свойства керосина", extrapolation_note))
     if chamber.nozzle_note:
-        method_notes.append(("Профиль сопла", chamber.nozzle_note))
+        extrapolation_notes.append(("Профиль сопла", chamber.nozzle_note))
     if custom_coolant and thermal is not None and coolant_limit is None:
         method_notes.append((
             "Критическая температура охладителя",
@@ -386,7 +404,7 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
                              "На плёнке сохраняется излучение. За плёнкой конвекция восстанавливается "
                              "линейно на заданной длине. Термохимия перемешивания не рассчитывается."))
     if rows[0].get("convection_B_extrapolated"):
-        method_notes.append(("Рис. 4.4", f"Коэффициент B экстраполирован при k = {chamber.gamma:g}."))
+        extrapolation_notes.append(("Конвекция · рис. 4.4", f"Коэффициент B экстраполирован при k = {chamber.gamma:g}."))
     if radiation is not None:
         method_notes.append(("Излучение", "Формулы (4.5)–(4.6). "
                              f"Длина луча {radiation['equivalent_path_m']:g} м и "
@@ -396,8 +414,11 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
                                  "излучательная способность CO₂ взята по строке "
                                  f"{CO2_EMISSIVITY_MAX_TEMPERATURE_K:g} К."))
         if rows[0]["radiation_h2o_beta_extrapolated"]:
-            method_notes.append(("Рис. 4.7в", "Поправка H₂O линейно экстраполирована "
-                                 f"с 2000 и 3000 К до {chamber.temperature_k:g} К."))
+            extrapolation_notes.append((
+                "Излучение · рис. 4.7в",
+                f"Поправка H₂O линейно экстраполирована с 2000 и 3000 К до {chamber.temperature_k:g} К.",
+            ))
+    method_notes.extend((f"Экстраполяция · {name}", message) for name, message in extrapolation_notes)
     write_sections(output, rows)
     if excel is not None:
         from sections.excel_report import write_cooling_workbook
@@ -418,6 +439,7 @@ def run_calculation(config, *, output_dir, config_path=None) -> CalculationResul
         mesh_plot_path=plot.resolve() if plot is not None else None,
         coolant_temperature_limit_k=coolant_limit, cooling_circuits=circuits,
         word_path=word.resolve() if word is not None else None, method_notes=tuple(method_notes), film=film,
+        extrapolation_notes=tuple(extrapolation_notes),
     )
     if word is not None:
         from sections.word_report import write_word_report

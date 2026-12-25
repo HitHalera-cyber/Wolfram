@@ -38,7 +38,7 @@ class KeroseneExtrapolationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             appendix_properties("H2O", other_range[1] + 1, pressure, extrapolate_kerosene=True)
 
-    def solve_fixture(self, outlet_temperature, enabled):
+    def solve_fixture(self, outlet_temperature, *, legacy_flag=True):
         # A two-cell synthetic hydraulic/thermal fixture, not an engine model.
         geometry = {"coolant_flow_area_m2": 1e-3, "coolant_hydraulic_D_m": 0.02}
         rows = [dict(geometry, i=index, x_m=index * 0.1, D_m=0.1,
@@ -46,7 +46,8 @@ class KeroseneExtrapolationTests(unittest.TestCase):
                      ds_to_next_m=0.1) for index in (1, 2)]
         passage = SimpleNamespace(geometry_at=lambda _: geometry)
         settings = {"roughness_mm": 0.1, "properties_source": "appendix_a",
-                    "extrapolate_kerosene": enabled}
+                    "extrapolate_kerosene": legacy_flag}
+        notices = []
 
         def thermal(_):
             rows[0]["coolant_T_K"] = 293.0
@@ -54,11 +55,14 @@ class KeroseneExtrapolationTests(unittest.TestCase):
             return (293.0, outlet_temperature, 0.0)
 
         loss, result = solve_coolant(rows, passage, None, settings, 0.1, "Kerosene",
-                                    {"temperature_k": 293.0, "pressure_pa": 1e6}, thermal)
-        return rows, loss, result
+                                    {"temperature_k": 293.0, "pressure_pa": 1e6}, thermal,
+                                    on_kerosene_extrapolation=notices.append)
+        return rows, loss, result, notices
 
     def test_solver_converges_above_table_and_marks_result(self):
-        rows, loss, result = self.solve_fixture(533.23, True)
+        rows, loss, result, notices = self.solve_fixture(533.23, legacy_flag=False)
+        self.assertEqual(len(notices), 1)
+        self.assertIn("533", notices[0])
         self.assertEqual(result[1], 533.23)
         self.assertGreater(loss, 0)
         self.assertFalse(rows[0]["coolant_properties_extrapolated"])
@@ -66,11 +70,14 @@ class KeroseneExtrapolationTests(unittest.TestCase):
         self.assertAlmostEqual(rows[1]["coolant_cp_j_kg_k"], appendix_properties(
             "Kerosene", 533.23, 1e6, extrapolate_kerosene=True)["specific_heat_j_kg_k"])
 
-    def test_strict_mode_and_experimental_upper_limit(self):
-        with self.assertRaisesRegex(ValueError, "533"):
-            self.solve_fixture(533.23, False)
+    def test_no_warning_at_table_limit(self):
+        rows, _, _, notices = self.solve_fixture(533.0)
+        self.assertEqual(notices, [])
+        self.assertFalse(any(row["coolant_properties_extrapolated"] for row in rows))
+
+    def test_critical_temperature_limit(self):
         with self.assertRaisesRegex(ValueError, "673"):
-            self.solve_fixture(674, True)
+            self.solve_fixture(674)
 
 
 if __name__ == "__main__":

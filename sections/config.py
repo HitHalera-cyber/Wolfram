@@ -70,17 +70,13 @@ def validate_config(config):
     operating = table("operating")
     _fields(operating, "operating", strings="fuel oxidizer",
             numbers="vacuum_thrust_n chamber_pressure_pa exit_pressure_pa",
-            optional_numbers="mixture_ratio", optional_booleans="use_directive_core")
+            optional_numbers="mixture_ratio")
     if "mixture_ratio" in operating and operating["mixture_ratio"] <= 0:
         raise ValueError("Фиксированное массовое отношение O/F должно быть больше нуля.")
     components = table("operating.custom_components", operating, required=False)
     if components is not None:
         for name, definition in components.items():
             component_card(name, definition, "fuel")
-    core = table("operating.core", operating, required=False)
-    if core is not None:
-        _fields(core, "operating.core",
-                numbers="temperature_k mixture_ratio stoichiometric_ratio excess_oxidizer mass_flow_kg_s gamma")
 
     geometry = table("geometry")
     _fields(geometry, "geometry", booleans="conical_contraction",
@@ -140,8 +136,8 @@ def validate_config(config):
     flow = table("cooling.flow", cooling, required=False)
     if flow is not None:
         _fields(flow, "cooling.flow", numbers="roughness_mm",
-                optional_strings="component properties_source", optional_numbers="component_flow_fraction fuel_flow_fraction",
-                optional_booleans="extrapolate_kerosene")
+                optional_strings="component properties_source",
+                optional_numbers="component_flow_fraction fuel_flow_fraction")
         if passage_type != "annular":
             _fields(flow, "cooling.flow", numbers="rib_conductivity_w_m_k")
         table("cooling.flow.properties", flow, required=False)

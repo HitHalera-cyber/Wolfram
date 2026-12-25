@@ -1,6 +1,7 @@
 """Heat transfer and pressure loss along the coolant passage."""
 
 import math
+import warnings
 from bisect import bisect_right
 
 from .coolant_properties import (
@@ -135,7 +136,7 @@ def select_coolant(config, operating, total_flow, mixture_ratio):
 
 
 def solve_coolant(rows, passage, properties, settings, mass_flow, name, inlet, solve_thermal,
-                  *, temperature_limit_k=None):
+                  *, temperature_limit_k=None, on_kerosene_extrapolation=None):
     if properties is not None:
         loss = add_coolant_flow(rows, passage, lambda _a, _b=None: properties, settings, mass_flow)
         return loss, solve_thermal(properties["specific_heat_j_kg_k"])
@@ -144,20 +145,34 @@ def solve_coolant(rows, passage, properties, settings, mass_flow, name, inlet, s
     inlet_state = inlet["temperature_k"], inlet["pressure_pa"]
     states = [inlet_state] * len(rows)
     use_coolprop = settings.get("properties_source") == "coolprop"
-    extrapolate_kerosene = (not use_coolprop and coolant == "Kerosene"
-                            and settings.get("extrapolate_kerosene", True))
+    extrapolate_kerosene = not use_coolprop and coolant == "Kerosene"
     table_temperature_range = None
     if use_coolprop:
         properties_at, temperature_range = coolprop_properties(COOLPROP_FLUIDS[coolant])
         minimum_pressure = None
     else:
-        def properties_at(temperature, pressure):
-            return appendix_properties(coolant, temperature, pressure,
-                                       extrapolate_kerosene=extrapolate_kerosene)
-
         minimum_pressure = appendix_minimum_pressure(coolant)
         table_temperature_range = appendix_temperature_range(coolant)
         temperature_range = appendix_temperature_range(coolant, extrapolate_kerosene=extrapolate_kerosene)
+        warned = False
+
+        def properties_at(temperature, pressure):
+            nonlocal warned
+            if (extrapolate_kerosene and not warned
+                    and table_temperature_range[1] < temperature <= temperature_range[1]):
+                message = (
+                    f"Температура керосина вышла за предел таблицы приложения А "
+                    f"({table_temperature_range[1]:g} К). Расчёт продолжится с линейной "
+                    "экстраполяцией свойств. Результат оценочный."
+                )
+                if on_kerosene_extrapolation is None:
+                    warnings.warn(message, stacklevel=2)
+                else:
+                    on_kerosene_extrapolation(message)
+                warned = True
+            return appendix_properties(coolant, temperature, pressure,
+                                       extrapolate_kerosene=extrapolate_kerosene)
+
     inlet_cp = properties_at(*inlet_state)["specific_heat_j_kg_k"]
     min_temperature, max_temperature = temperature_range
     outlet_index = len(rows) - 1 if rows[0]["coolant_flow_order"] == 1 else 0

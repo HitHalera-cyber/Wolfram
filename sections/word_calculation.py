@@ -338,7 +338,6 @@ def replace_calculation_text(body, result, config):
     text = CalculationText(body)
     cooling = config.get("cooling", {})
     limits = cooling.get("limits", {})
-    operating = config["operating"]
     row = result.rows[0]
     text.replace(33, 34, "В отчёте приведены зависимости для выбранного варианта расчёта.")
     text.replace(37, 62,
@@ -353,12 +352,9 @@ def replace_calculation_text(body, result, config):
     pressure_limit = limits.get("pressure_loss_max_percent")
     text.replace(100, 101, f"Предел потерь давления составляет {_number(pressure_limit)} % от давления камеры."
                  if pressure_limit is not None else "Предел потерь давления в исходных данных не задан.")
-    if operating.get("use_directive_core", True) and operating.get("core") is not None:
-        text.insert(text.template[96], "Массовый расход топлива взят из заданных параметров ядра.")
-    else:
-        text.insert(text.template[96],
-                    "Суммарный расход топлива определяют по тяге в пустоте и удельному импульсу RocketCEA в м/с.",
-                    eq("ṁ_{т} = P_{п}/I_{уд,п}"))
+    text.insert(text.template[96],
+                "Суммарный расход топлива определяют по тяге в пустоте и удельному импульсу RocketCEA в м/с.",
+                eq("ṁ_{т} = P_{п}/I_{уд,п}"))
     text.replace(113, 127,
                  "Размеры сечений определяются по контуру камеры. Суммы берутся по отрезкам контура внутри участка.",
                  eq("D_{отн} = D/d_{кр},   F = πD²/4,   F_{отн} = F/F_{кр}"),
