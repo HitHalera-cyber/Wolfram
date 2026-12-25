@@ -93,42 +93,56 @@ def friction_factor(reynolds, relative_roughness, aspect):
     return 1.42 * shape / math.log10(reynolds / relative_roughness)**2
 
 
+def constant_coolant_properties(config, name, custom, *, legacy_fuel=False):
+    catalog = config.get("properties")
+    if catalog is None:
+        catalog = {config["fuel"]: config} if legacy_fuel and "fuel" in config else {}
+    by_name = {key.casefold(): values for key, values in catalog.items()}
+    key = name.casefold()
+    coolant = COOLANT_NAMES.get(key)
+    properties = by_name.get(key)
+    if properties is None and coolant is not None and not custom:
+        properties = by_name.get(coolant.casefold())
+    if isinstance(properties, dict) and all(
+        type(properties.get(key)) in (int, float)
+        and math.isfinite(properties[key]) and properties[key] > 0
+        for key in PROPERTY_KEYS
+    ):
+        return properties
+    return None
+
+
 def select_coolant(config, operating, total_flow, mixture_ratio):
     component = config.get("component", "fuel")
-    if component not in ("fuel", "oxidizer"):
-        raise ValueError('В cooling.flow.component выбери "fuel" или "oxidizer".')
-    name = operating[component].strip()
-    custom = name in operating.get("custom_components", {})
+    propellant = component in ("fuel", "oxidizer")
+    name = (operating[component] if propellant else component).strip()
+    definitions = operating.get("custom_components", {})
+    custom = name in definitions
     source = config.get("properties_source", "constant")
     if source not in ("constant", "appendix_a", "coolprop"):
         raise ValueError('В cooling.flow.properties_source укажи "constant", "appendix_a" или "coolprop".')
-    if source == "coolprop" and coolprop_fluid(name, operating.get("custom_components", {})) is None:
+    if source == "coolprop" and coolprop_fluid(name, definitions) is None:
         raise ValueError(f"CoolProp недоступен для охладителя «{name}».")
-    if custom and source == "appendix_a":
-        raise ValueError(f"Для компонента «{name}» задай постоянные свойства охладителя.")
-    coolant = COOLANT_NAMES.get(name.casefold())
-    if coolant is None and not custom:
-        names = ", ".join(APPENDIX_COOLANTS)
-        raise ValueError(f"{name!r} отсутствует в списке охладителей приложения А: {names}.")
-    fraction = config.get("component_flow_fraction", config.get("fuel_flow_fraction", 1.0))
-    if type(fraction) not in (int, float) or not math.isfinite(fraction) or not 0 < fraction <= 1:
-        raise ValueError("Доля расхода охладителя должна быть больше 0 и не больше 1.")
+    if source == "appendix_a" and (custom or name.casefold() not in COOLANT_NAMES):
+        raise ValueError(f"Для охладителя «{name}» нет свойств в приложении А.")
 
     properties = None
     if source == "constant":
-        catalog = config.get("properties")
-        if catalog is None:
-            # A legacy variant can still contain the original inline fuel properties.
-            catalog = {config["fuel"]: config} if "fuel" in config and component == "fuel" else {}
-        properties_by_name = {key.casefold(): values for key, values in catalog.items()}
-        properties = properties_by_name.get(name.casefold())
-        if properties is None and not custom:
-            properties = properties_by_name.get(coolant.casefold())
-        if not isinstance(properties, dict) or any(key not in properties for key in PROPERTY_KEYS):
-            raise ValueError(f'В cooling.flow.properties."{name}" задай плотность, вязкость, '
+        properties = constant_coolant_properties(config, name, custom, legacy_fuel=component == "fuel")
+        if properties is None:
+            raise ValueError(f'В cooling.flow.properties."{name}" задай положительные плотность, вязкость, '
                              "удельную теплоёмкость и теплопроводность охладителя. "
                              "В программе открой «Охлаждение → Задать постоянные свойства…».")
 
+    if not propellant:
+        mass_flow = config.get("coolant_mass_flow_kg_s")
+        if type(mass_flow) not in (int, float) or not math.isfinite(mass_flow) or mass_flow <= 0:
+            raise ValueError("Для отдельного охладителя укажи положительный расход в кг/с.")
+        return name, mass_flow, properties
+
+    fraction = config.get("component_flow_fraction", config.get("fuel_flow_fraction", 1.0))
+    if type(fraction) not in (int, float) or not math.isfinite(fraction) or not 0 < fraction <= 1:
+        raise ValueError("Доля расхода охладителя должна быть больше 0 и не больше 1.")
     component_flow = total_flow / (1 + mixture_ratio)
     if component == "oxidizer":
         component_flow *= mixture_ratio

@@ -1,5 +1,5 @@
 #define AppName "Q.cold"
-#define AppVersion "0.1.39"
+#define AppVersion "0.1.40"
 #ifndef AppFiles
   #define AppFiles "..\dist\Q.cold"
 #endif

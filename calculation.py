@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 from Soplo_Table import DATA_DIR, TABLE_FILENAME
 from sections.config import DEFAULT_NEAR_WALL_PROFILE, NEAR_WALL_PROFILES, validate_config
-from sections.coolant_flow import select_coolant, solve_coolant
+from sections.coolant_flow import COOLANT_NAMES, select_coolant, solve_coolant
 from sections.coolant_properties import appendix_temperature_range
 from sections.film import FilmResult, apply_grd_film, apply_liquid_film, insert_film_station, uses_grd_film
 from sections.cooling import (
@@ -288,7 +288,8 @@ def run_calculation(config, *, output_dir, config_path=None, on_kerosene_extrapo
             raise ValueError("Для проверки ограничений задай охлаждение и тепловой баланс.")
         checks = check_cooling_limits(rows, limits, chamber.pressure_pa)
     custom_coolant = (coolant_result is not None
-                      and coolant_result.name in config["operating"].get("custom_components", {}))
+                      and (coolant_result.name in config["operating"].get("custom_components", {})
+                           or coolant_result.name.casefold() not in COOLANT_NAMES))
     if thermal is not None and coolant_limit is None and not custom_coolant:
         critical_check = check_outlet_critical_temperature(rows)
         checks.append(critical_check)
@@ -298,8 +299,6 @@ def run_calculation(config, *, output_dir, config_path=None, on_kerosene_extrapo
     if extrapolated:
         low, high = appendix_temperature_range("Kerosene")
         hottest = max(extrapolated, key=lambda row: row["coolant_T_K"])
-        checks.append(LimitCheck("Граница табличных свойств керосина", "К", hottest["coolant_T_K"],
-                                 high, hottest, extrapolated[0]))
         extrapolation_note = (
             f"Диапазон исходных данных: {low:g}–{high:g} К. В {len(extrapolated)} сечениях "
             f"(до {hottest['coolant_T_K']:.2f} К) свойства получены линейной экстраполяцией "
@@ -418,7 +417,6 @@ def run_calculation(config, *, output_dir, config_path=None, on_kerosene_extrapo
                 "Излучение · рис. 4.7в",
                 f"Поправка H₂O линейно экстраполирована с 2000 и 3000 К до {chamber.temperature_k:g} К.",
             ))
-    method_notes.extend((f"Экстраполяция · {name}", message) for name, message in extrapolation_notes)
     write_sections(output, rows)
     if excel is not None:
         from sections.excel_report import write_cooling_workbook

@@ -847,10 +847,6 @@ def write_word_report(path, result, config):
                 "Множители в заголовках таблиц 6 и 9 показывают, на что нужно умножить "
                 "табличное значение для получения исходной безразмерной величины."
             )
-            for name, message in reversed(getattr(result, "extrapolation_notes", ())):
-                warning = OxmlElement("w:p")
-                tables[5].addnext(warning)
-                Paragraph(warning, None).add_run(f"Экстраполяция · {name}. {message}")
             rebuild_contents(body)
             _format_body(body)
             _format_table_rows(tables)

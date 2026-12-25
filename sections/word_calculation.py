@@ -175,14 +175,11 @@ def _convection(config):
 def _radiation(result):
     if result.chamber_radiative_flux_w_m2 is None:
         return ["В этом варианте лучистый тепловой поток не рассчитывается."]
-    row = result.rows[0]
     parts = ["Эквивалентная длина луча и пропускание слоя заданы в исходных данных."]
     if result.chamber.h2o_mole_fraction > 0:
         parts += [eq("p_{H₂O} = y_{H₂O}p_{к},   ρ_{H₂O} = p_{H₂O}M_{H₂O}/(R_{u}T_{0})"),
                   eq("ε_{H₂O} = β_{H₂O}ε_{H₂O,0}"),
                   "Излучательную способность водяного пара находят по T₀ и ρH₂O·l, поправку — также по ρH₂O (рис. 4.7)."]
-        if row.get("radiation_h2o_beta_extrapolated"):
-            parts.append("Поправка водяного пара линейно продолжена за пределы температурной оси рис. 4.7в.")
     if result.chamber.co2_mole_fraction > 0:
         parts += [eq("p_{CO₂} = y_{CO₂}p_{к}"),
                   "Излучательную способность CO₂ определяют по T₀ и pCO₂·l (рис. 4.7б). При температуре ядра выше "
@@ -205,12 +202,16 @@ def _heat_transfer(result, flow):
     if result.coolant is None:
         return ["В этом варианте коэффициент теплоотдачи охладителя не рассчитывается."]
     rows = result.rows
-    component_flow = ("K_{m}ṁ_{т}/(1 + K_{m})" if flow.get("component") == "oxidizer"
-                      else "ṁ_{т}/(1 + K_{m})")
-    parts = [
-        "Расход охладителя на подаче равен доле fохл от расхода выбранного компонента топлива.",
-        eq("ṁ_{комп} = " + component_flow + ",   ṁ_{охл,вх} = f_{охл}ṁ_{комп}"),
-    ]
+    component = flow.get("component", "fuel")
+    if component in ("fuel", "oxidizer"):
+        component_flow = "K_{m}ṁ_{т}/(1 + K_{m})" if component == "oxidizer" else "ṁ_{т}/(1 + K_{m})"
+        parts = [
+            "Расход охладителя на подаче равен доле fохл от расхода выбранного компонента топлива.",
+            eq("ṁ_{комп} = " + component_flow + ",   ṁ_{охл,вх} = f_{охл}ṁ_{комп}"),
+        ]
+    else:
+        parts = [f"Охладитель «{result.coolant.name}» подаётся с заданным расходом "
+                 f"{_number(result.coolant.mass_flow_kg_s)} кг/с."]
     if result.cooling_circuits:
         parts += [
             "При двойной подаче f₁ — заданная доля расхода на первый контур.",

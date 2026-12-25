@@ -107,7 +107,7 @@ name = "Закритическая зона"
 
 [cooling.flow]
 # "fuel" — горючее из operating, "oxidizer" — окислитель из operating.
-# Только выбранный охладитель должен входить в приложение А GRD.pdf.
+# Для отдельного охладителя укажи его имя в component и расход в coolant_mass_flow_kg_s.
 component = "fuel"
 # Доля расхода выбранного компонента через тракт, от 0 до 1.
 component_flow_fraction = 1.0

@@ -11,7 +11,7 @@ import tkinter as tk
 import traceback
 from collections.abc import MutableMapping
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from queue import Empty, SimpleQueue
 from threading import Event
@@ -145,6 +145,7 @@ FORM = (
         ("Охладитель", "cooling.flow", (
             Field("component", "Компонент", choices={"Горючее": "fuel", "Окислитель": "oxidizer"}, default="Горючее"),
             Field("component_flow_fraction", "Доля расхода ṁ_охл/ṁ_комп", default="1.0"),
+            Field("coolant_mass_flow_kg_s", "Расход охладителя, кг/с", required=False),
             Field("properties_source", "Источник свойств",
                   choices={"Приложение А": "appendix_a", "Постоянные значения": "constant", "CoolProp": "coolprop"},
                   default="Постоянные значения"),
@@ -338,10 +339,7 @@ class DesktopApp:
         self.header = ttk.Frame(self.root, padding=(20, 12))
         self.header.grid(row=0, column=0, sticky="ew")
         ttk.Label(self.header, image=self.root._horizon_icon).pack(side="left", padx=(0, 9))
-        brand = ttk.Frame(self.header)
-        brand.pack(side="left")
-        ttk.Label(brand, text="Q.cold", font=(FONT, 22, "bold")).pack(anchor="w")
-        ttk.Label(brand, text="HORIZON", foreground=MUTED, font=(FONT, 8)).pack(anchor="w")
+        ttk.Label(self.header, text="Q.cold", font=(FONT, 22, "bold")).pack(side="left")
         self.run_button = ttk.Button(self.header, text="Рассчитать", style="Accent.TButton",
                                      command=self.start_calculation)
         self.run_button.pack(side="right")
@@ -651,6 +649,8 @@ class DesktopApp:
                 column_rows[index] += len(fields) + 1
                 for row, field in enumerate(fields):
                     value = table.get(field.key)
+                    if path == "cooling.flow" and field.key == "component":
+                        field = replace(field, choices={**field.choices, **self.coolant_choices(table)})
                     initial = field.display(value) if value is not None else field.default
                     if path == "cooling.flow" and field.key == "component_flow_fraction" and value is None:
                         initial = str(table.get("fuel_flow_fraction", 1.0))
@@ -732,19 +732,51 @@ class DesktopApp:
                 self.fields[key][1].trace_add("write", self.refresh_property_sources)
             self.refresh_property_sources()
 
+    def coolant_choices(self, flow):
+        from sections.coolant_flow import APPENDIX_COOLANTS, COOLANT_NAMES, constant_coolant_properties
+
+        config = flow.unwrap()
+        definitions = self.document["operating"].get("custom_components", {})
+        names = {name for name in APPENDIX_COOLANTS if name not in definitions}
+        names.update(name for name in config.get("properties", {})
+                     if constant_coolant_properties(config, name, name in definitions))
+        current = config.get("component", "")
+        if current.casefold() in COOLANT_NAMES and current not in definitions:
+            names.add(current)
+        return {f"{name} · отдельный охладитель": name
+                for name in sorted(names - {"fuel", "oxidizer"}, key=str.casefold)}
+
+    def selected_coolant(self):
+        field, selection, *_ = self.fields["cooling.flow.component"]
+        component = field.choices.get(selection.get(), selection.get())
+        if component in ("fuel", "oxidizer"):
+            return component, self.fields[f"operating.{component}"][1].get().strip()
+        return component, component
+
     def refresh_property_sources(self, *_):
-        from sections.coolant_flow import coolprop_fluid
+        from sections.coolant_flow import COOLANT_NAMES, constant_coolant_properties, coolprop_fluid
 
         field, selection, _, widget, *_ = self.fields["cooling.flow.properties_source"]
-        component, role, *_ = self.fields["cooling.flow.component"]
-        name = self.fields[f"operating.{component.parse(role.get())}"][1].get()
+        component, name = self.selected_coolant()
+        propellant = component in ("fuel", "oxidizer")
+        for key, visible in (("component_flow_fraction", propellant), ("coolant_mass_flow_kg_s", not propellant)):
+            _, _, _, entry, _, label = self.fields[f"cooling.flow.{key}"]
+            for element in (entry, label):
+                if visible:
+                    element.grid()
+                else:
+                    element.grid_remove()
         definitions = self.document["operating"].get("custom_components", {})
-        choices = [label for label, code in field.choices.items()
-                   if code != "coolprop" or coolprop_fluid(name, definitions)]
+        flow = table_at(self.document, "cooling.flow").unwrap()
+        available = {
+            "appendix_a": propellant or (name not in definitions and name.casefold() in COOLANT_NAMES),
+            "constant": propellant or constant_coolant_properties(flow, name, name in definitions) is not None,
+            "coolprop": bool(coolprop_fluid(name, definitions)),
+        }
+        choices = [label for label, code in field.choices.items() if available[code]]
         widget.configure(values=choices)
-        if selection.get() == "CoolProp" and "CoolProp" not in choices:
-            selection.set("Постоянные значения")
-            self.status.set(f"CoolProp недоступен для «{name}». Проверь источник свойств.")
+        if choices and selection.get() not in choices:
+            selection.set("Постоянные значения" if propellant else choices[0])
 
     def build_near_wall_controls(self, group, row):
         layer = table_at(self.document, NEAR_WALL_PATH)
@@ -818,9 +850,7 @@ class DesktopApp:
     def edit_coolant_properties(self):
         from sections.coolant_flow import COOLANT_NAMES
 
-        component, selection, *_ = self.fields["cooling.flow.component"]
-        role = component.parse(selection.get())
-        name = self.fields[f"operating.{role}"][1].get().strip()
+        _, name = self.selected_coolant()
         flow = table_at(self.document, "cooling.flow")
         catalog = {key.casefold(): values for key, values in flow.get("properties", {}).items()}
         canonical = COOLANT_NAMES.get(name.casefold(), name)
@@ -856,6 +886,7 @@ class DesktopApp:
                 messagebox.showerror("Проверь свойства охладителя", str(error), parent=dialog)
                 return
             flow.setdefault("properties", {})[name] = properties
+            self.refresh_property_sources()
             self.fields["cooling.flow.properties_source"][1].set("Постоянные значения")
             dialog.destroy()
 
